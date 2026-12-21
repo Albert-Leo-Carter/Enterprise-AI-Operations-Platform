@@ -1,0 +1,12 @@
+[project]
+name = "reconcilex-backend"
+version = "0.1.0"
+description = "ReconcileX AI-driven cross-system data reconciliation & exception handling platform"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "session"
+asyncio_default_test_loop_scope = "session"
+testpaths = ["tests"]
+pythonpath = ["."]

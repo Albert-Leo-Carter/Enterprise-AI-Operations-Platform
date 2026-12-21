@@ -1,0 +1,184 @@
+# Enterprise AI Operations Platform (EAOP)
+
+**集团级企业 AI 智能运营平台（Monorepo 单仓库多项目架构）**
+
+> **建设状态透明声明**：EAOP 采用分阶段演进式建设。目前 **`apps/reconcilex/`（ReconcileX V1.2.1 跨系统业财智能对账平台）** 为**已完成开发并通过生产级联调与全量回归验收**的首个正式业务子系统；`platform/`、`ai/`、`data/`、`infrastructure/`、`shared/` 及其他业务线目前为集团架构蓝图与占位目录（**未来规划**），将在后续版本中基于 ReconcileX 实战经验稳步抽离与建设。
+
+---
+
+## 1. 项目介绍与愿景
+
+**Enterprise AI Operations Platform（EAOP）** 致力于打造集团统一的企业级智能运营中枢，将 **确定性业务精算引擎**、**可控只读 AI Agent 能力** 与 **金融级安全合规底座** 融为一体，最终形成：
+
+- **统一企业基础能力**（身份认证、RBAC/SoD、多租户、组织、工作流、分级审批、不可篡改审计）
+- **统一 AI 平台**（可控 Agent 引擎、多 Agent 编排、模型统一接入网关、企业知识库、记忆架构、RAG 检索）
+- **统一数据平台**（多协议数据接入、数据治理、数据质量、数据血缘、元数据管理）
+- **多业务智能应用矩阵**：以 **ReconcileX** 为起点，逐步拓展至供应链智能、工业智能、金融风控与企业资产管理平台。
+
+---
+
+## 2. 总体架构图
+
+```mermaid
+flowchart TB
+    subgraph WEB["集团接入与交互层"]
+        FE["业务工作台<br/>ReconcileX Vue3+TS 【已实现】 · 集团门户 【未来规划】"]
+        NGX["Nginx 反向代理与隔离网关<br/>SPA 托管 · /api 反代 · /metrics 外网 403 【已实现】"]
+    end
+
+    subgraph APPS["多业务应用层（apps/）"]
+        RX["ReconcileX 跨系统对账平台 V1.2.1<br/>【已实现】"]
+        FUTURE["供应链智能 · 工业智能 · 金融风控 · 企业资产管理<br/>【未来规划】"]
+    end
+
+    subgraph CORE["集团共享能力层（未来规划抽离）"]
+        PLAT["企业基础能力 platform/<br/>Auth · RBAC · Tenant · Org · Workflow · Approval · Audit"]
+        AI["统一 AI 平台 ai/<br/>Agent Engine · Orchestration · Model Gateway · KB · Memory · RAG"]
+        DATA["统一数据平台 data/<br/>Integration · Governance · Quality · Lineage · Metadata"]
+    end
+
+    subgraph INFRA["基础设施与数据内核（infrastructure/）"]
+        PG["PostgreSQL 16<br/>29 张 FORCE RLS · 5 个 Append-Only 触发器 【已实现】"]
+        RD["Redis 7 + Celery 4 队列 + Beat<br/>限流 · 吊销 · 异步调度 【已实现】"]
+        DK["DuckDB + ZSTD Parquet<br/>确定性引擎 · 冷归档三方校验 【已实现】"]
+        OBS["Prometheus /metrics + 运维观测台 【已实现】"]
+    end
+
+    FE --> NGX --> RX
+    NGX -.-> FUTURE
+    RX --> PG & RD & DK & OBS
+    RX -. 能力沉淀 .-> PLAT & AI & DATA
+    FUTURE -.-> PLAT & AI & DATA
+```
+
+完整架构文档见 [`docs/architecture/`](docs/architecture/)：
+- [总体架构设计](docs/architecture/overall-architecture.md)
+- [系统模块划分](docs/architecture/system-modules.md)
+- [统一 AI 平台架构](docs/architecture/ai-platform-architecture.md)
+- [统一数据平台架构](docs/architecture/data-platform-architecture.md)
+- [安全与合规架构](docs/architecture/security-architecture.md)
+- [部署与运维架构](docs/architecture/deployment-architecture.md)
+
+---
+
+## 3. 子系统与模块总览
+
+| 目录 | 定位 | 当前状态 |
+| :--- | :--- | :--- |
+| [`apps/reconcilex/`](apps/reconcilex/) | **ReconcileX 跨系统业财智能对账与异常处理平台（V1.2.1）** | **已实现** |
+| `docs/architecture/` & `.github/workflows/` | 集团架构文档体系、研发规范与 CI 流水线 | **正在建设** |
+| `platform/` | 统一身份认证、RBAC、多租户、组织、工作流、审批中心、审计中心 | **未来规划** |
+| `ai/` | Agent 引擎、多 Agent 编排、模型网关、知识库、记忆架构、RAG 引擎 | **未来规划** |
+| `data/` | 数据接入与交换、数据治理、数据质量、数据血缘、元数据管理 | **未来规划** |
+| `infrastructure/` | 集团统一 Docker、Nginx、监控观测、集中日志与运维脚本 | **未来规划** |
+| `shared/` | 跨应用契约（Contracts）、共享 Schema 与公共工具库 | **未来规划** |
+| `apps/*`（供应链/工业/金融风控/资产管理） | 集团后续扩展业务应用 | **未来规划** |
+
+---
+
+## 4. 技术栈（基于 ReconcileX 已验证基线）
+
+- **前端**：Vue 3、TypeScript、Vite 6、Pinia、Vue Router、Axios
+- **后端 API 与 ORM**：FastAPI、Pydantic v2、SQLAlchemy 2.0（Async + Sync）、Alembic
+- **数据与精算引擎**：PostgreSQL 16（`FORCE RLS` + Append-Only 触发器 + `COPY` 批量入库）、DuckDB、Pandas、PyArrow（ZSTD Parquet）、Python `Decimal`（`ROUND_HALF_EVEN` 银行家舍入）
+- **异步与缓存**：Redis 7、Celery 5（4 队列隔离 + Celery Beat 周期调度）
+- **AI 工作流**：LangGraph（只读取证状态机 + 确定性安全护栏 + 可插拔 LLM Gateway）
+- **安全与观测**：Argon2id、JWT + Redis 吊销、MultiFernet 凭据加密、HMAC-SHA256 防重放 Webhook、Prometheus `/metrics`
+- **容器化部署**：Docker、Docker Compose、Nginx 1.27
+
+---
+
+## 5. 首个正式业务子系统：ReconcileX（V1.2.1）
+
+[`apps/reconcilex/`](apps/reconcilex/) 面向电商订单系统（OMS）、第三方支付系统与 ERP 业财系统之间的高频复杂对账场景，已完整交付以下生产级能力：
+
+- **确定性对账核心（严禁 AI 算账）**：支持 `ORDER_PAYMENT`、`ORDER_ERP`、`PAYMENT_ERP` 独立两方及 `THREE_WAY` 三方联合对账；支持 `1:1`、`1:N` 拆单、`N:1` 合并及受限子集和匹配；全链路 `Decimal(18,4)` 银行家舍入；50.6 万行实测 `144.14s`（< 3 分钟），差额守恒 `0.0000`。
+- **自动化数据接入（V1.2）**：支持 CSV/XLSX/JSON 手工上传（前 50 行试跑 + SHA-256 防重）、SFTP 定时拉取、HTTP API 分页同步（SSRF 防护）与 HMAC-SHA256 签名 Webhook（±300s 防重放），凭据由 MultiFernet 加密存储。
+- **跨期挂账与异常聚类闭环（V1.1）**：T+N 跨期滚存挂账池自动冲销与超期预警；同类异常自动聚类与批量处置；LangGraph 只读取证归因（默认 Mock 网关，预留大模型无缝接入）。
+- **金融级风控与多租户隔离**：默认低风险 `≤ ¥10,000` L1 初审、中风险 L1+凭证、高风险 `> ¥50,000` 或补推 ERP 强制 L1+L2 双人异人复核（SoD）；PG16 29 张表 `FORCE RLS` 与 5 个不可篡改只追加触发器。
+- **冷归档与运维观测（V1.2.1）**：闭环守卫 + ZSTD Parquet 冷归档 + DuckDB `0.0000` 三重校验；Nginx 外网 `/metrics` `403` 隔离与前端「冷归档与系统观测」控制台。
+
+---
+
+## 6. 仓库目录结构
+
+```text
+Enterprise-AI-Operations-Platform/
+├── apps/
+│   └── reconcilex/              # 【已实现】跨系统业财智能对账平台（V1.2.1）
+│       ├── backend/             # FastAPI + Alembic + Celery + DuckDB + LangGraph + 21 个测试套件
+│       ├── frontend/            # Vue3 + TypeScript + Vite 14 页面工作台
+│       ├── nginx/               # Nginx 反向代理与静态托管配置
+│       ├── infra/vm-infra/      # PG16 + Redis 7 独立隔离基础编排与角色初始化脚本
+│       ├── docs/                # ReconcileX PRD、技术架构与 AI 开发规范
+│       ├── samples/             # 订单/支付/ERP 样例账单
+│       ├── docker-compose.yml   # ReconcileX 9 常驻容器完整编排
+│       └── .env.example         # 环境变量模板（严禁提交真实 .env）
+├── platform/                    # 【未来规划】统一身份认证/RBAC/多租户/组织/工作流/审批/审计
+├── ai/                          # 【未来规划】Agent 引擎/编排/模型网关/知识库/记忆/RAG
+├── data/                        # 【未来规划】数据接入/治理/质量/血缘/元数据
+├── infrastructure/              # 【未来规划】集团统一 Docker/Nginx/监控/日志/运维脚本
+├── shared/                      # 【未来规划】跨应用契约/Schema/公共工具
+├── docs/
+│   ├── architecture/            # 【正在建设】集团级 6 篇核心架构文档
+│   ├── standards/               # 【未来规划】编码、安全、API 与 AI 开发规范
+│   ├── api/                     # 【未来规划】集团统一 API 契约文档
+│   └── deployment/              # 【未来规划】集团多环境部署与灾备手册
+├── tests/                       # 【未来规划】集团跨子系统集成测试
+├── .github/workflows/           # 【正在建设】GitHub Actions CI 工作流
+├── README.md
+├── CONTRIBUTING.md
+├── LICENSE
+└── .gitignore
+```
+
+---
+
+## 7. 快速部署方式（ReconcileX）
+
+### Docker Compose 一键部署（推荐）
+
+```bash
+cd apps/reconcilex
+cp .env.example .env
+# 编辑 .env：填写高强度随机 SECRET_KEY、CREDENTIALS_ENCRYPTION_KEY、数据库及 Redis 密码
+docker compose up -d --build
+```
+
+- Web 控制台：`http://localhost:8088`
+- 就绪探针：`GET http://localhost:8088/health/ready`
+- 生产环境初始化首个租户（安全禁用在线自助注册）：
+
+```bash
+docker compose exec api python -m app.cli.init_tenant \
+  --tenant-code acme_corp \
+  --tenant-name "Acme Corp" \
+  --admin-email admin@acme.com \
+  --admin-name "Tenant Admin" \
+  --admin-password "<STRONG_PASSWORD>"
+```
+
+### 本地开发与测试
+
+```bash
+# 后端测试
+cd apps/reconcilex/backend
+python -m venv .venv
+# Windows: .venv\Scripts\activate  |  Linux/macOS: source .venv/bin/activate
+pip install -r requirements.txt
+pytest -q
+
+# 前端类型检查与构建
+cd ../frontend
+npm install
+npm run build
+```
+
+---
+
+## 8. 集团演进路线图（Roadmap）
+
+- **Phase 1（已完成）**：完成 ReconcileX V1.0 → V1.2.1 全栈交付（确定性对账、跨期滚存、聚类批量处置、自动化连接器、ZSTD 冷归档与运维观测），完成 EAOP 集团 Monorepo 仓库初始化与架构蓝图建设。
+- **Phase 2（规划中）**：从 ReconcileX 抽离集团统一底座（`platform/auth`、`platform/rbac`、`platform/approval`、`platform/audit`）与 `shared/` 共享契约库；接入集团集中监控（Prometheus + Grafana + Alertmanager）。
+- **Phase 3（规划中）**：建设 `ai/model-gateway`（多模型统一接入、限流与成本审计）与 `ai/rag-engine` + `ai/knowledge-base`（财务制度与历史异常案例知识检索）；扩展 `data/integration` 集团连接器总线。
+- **Phase 4（规划中）**：基于 EAOP 共享底座孵化第二、第三业务子系统（供应链智能、金融风控、工业智能与企业资产管理），并按需通过 `AnalyticsRepository` 抽象接入 ClickHouse 千万级分析能力。

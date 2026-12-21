@@ -1,0 +1,258 @@
+name: reconcilex
+
+services:
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: reconcilex-nginx
+    ports:
+      - "8088:80"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - frontend_dist:/usr/share/nginx/html:ro
+    depends_on:
+      api:
+        condition: service_healthy
+      frontend-builder:
+        condition: service_completed_successfully
+    networks:
+      - frontend_net
+      - backend_net
+    restart: unless-stopped
+
+  frontend-builder:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    image: reconcilex-frontend-builder:1.0.0
+    container_name: reconcilex-frontend-builder
+    volumes:
+      - frontend_dist:/output
+    command: ["sh", "-c", "rm -rf /output/* && cp -r /app/dist/* /output/"]
+    restart: "no"
+
+  migrate:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    image: reconcilex-backend:1.0.0
+    container_name: reconcilex-migrate
+    env_file:
+      - .env
+    environment:
+      MIGRATION_DATABASE_URL: ${MIGRATION_DATABASE_URL:-postgresql+psycopg://reconcilex_owner:reconcilex_owner_pwd@postgres:5432/reconcilex}
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - backend_net
+    restart: "no"
+
+  api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    image: reconcilex-backend:1.0.0
+    container_name: reconcilex-api
+    env_file:
+      - .env
+    environment:
+      COLD_ARCHIVE_ROOT: /app/cold_archive
+      PROMETHEUS_MULTIPROC_DIR: /tmp/rx_prom
+    command: ["sh", "-c", "rm -rf /tmp/rx_prom && mkdir -p /tmp/rx_prom && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2 --proxy-headers --forwarded-allow-ips '*'"]
+    volumes:
+      - shared_storage:/app/storage
+      - cold_archive:/app/cold_archive
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live')"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - backend_net
+    restart: unless-stopped
+
+  worker-ingest:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    image: reconcilex-backend:1.0.0
+    container_name: reconcilex-worker-ingest
+    env_file:
+      - .env
+    command: ["celery", "-A", "app.tasks.celery_app:celery_app", "worker", "-Q", "q_ingest", "-c", "4", "-l", "info", "-n", "ingest@%h"]
+    volumes:
+      - shared_storage:/app/storage
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - backend_net
+    restart: unless-stopped
+
+  worker-reconcile:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    image: reconcilex-backend:1.0.0
+    container_name: reconcilex-worker-reconcile
+    env_file:
+      - .env
+    command: ["celery", "-A", "app.tasks.celery_app:celery_app", "worker", "-Q", "q_reconcile", "-c", "2", "-l", "info", "-n", "reconcile@%h"]
+    volumes:
+      - shared_storage:/app/storage
+      - duckdb_tmp:/app/duckdb_tmp
+    mem_limit: 4g
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - backend_net
+    restart: unless-stopped
+
+  worker-ai:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    image: reconcilex-backend:1.0.0
+    container_name: reconcilex-worker-ai
+    env_file:
+      - .env
+    command: ["celery", "-A", "app.tasks.celery_app:celery_app", "worker", "-Q", "q_ai_analysis", "-c", "4", "-l", "info", "-n", "ai@%h"]
+    volumes:
+      - shared_storage:/app/storage
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - backend_net
+    restart: unless-stopped
+
+  worker-reverify:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    image: reconcilex-backend:1.0.0
+    container_name: reconcilex-worker-reverify
+    env_file:
+      - .env
+    environment:
+      COLD_ARCHIVE_ROOT: /app/cold_archive
+    command: ["celery", "-A", "app.tasks.celery_app:celery_app", "worker", "-Q", "q_reverify", "-c", "4", "-l", "info", "-n", "reverify@%h"]
+    volumes:
+      - shared_storage:/app/storage
+      - cold_archive:/app/cold_archive
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - backend_net
+    restart: unless-stopped
+
+  celery-beat:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    image: reconcilex-backend:1.0.0
+    container_name: reconcilex-celery-beat
+    env_file:
+      - .env
+    command: ["celery", "-A", "app.tasks.celery_app:celery_app", "beat", "-l", "info"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - backend_net
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:16-bookworm
+    container_name: reconcilex-postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-reconcilex}
+      POSTGRES_USER: ${POSTGRES_SUPERUSER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:-postgres_admin_pwd}
+      RECONCILEX_OWNER_USER: ${RECONCILEX_OWNER_USER:-reconcilex_owner}
+      RECONCILEX_OWNER_PASSWORD: ${RECONCILEX_OWNER_PASSWORD:-reconcilex_owner_pwd}
+      RECONCILEX_APP_USER: ${POSTGRES_USER:-reconcilex_app}
+      RECONCILEX_APP_PASSWORD: ${POSTGRES_PASSWORD:-reconcilex_strong_pwd}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./infra/vm-infra/init/01_init_roles.sh:/docker-entrypoint-initdb.d/01_init_roles.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_SUPERUSER:-postgres} -d ${POSTGRES_DB:-reconcilex}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - backend_net
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    container_name: reconcilex-redis
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:-reconcilex_redis_pwd}"]
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a ${REDIS_PASSWORD:-reconcilex_redis_pwd} ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - backend_net
+    restart: unless-stopped
+
+volumes:
+  pg_data:
+    name: reconcilex_pg_data
+  redis_data:
+    name: reconcilex_redis_data
+  shared_storage:
+    name: reconcilex_shared_storage
+  cold_archive:
+    name: reconcilex_cold_archive
+  duckdb_tmp:
+    name: reconcilex_duckdb_tmp
+  frontend_dist:
+    name: reconcilex_frontend_dist
+
+networks:
+  frontend_net:
+    name: reconcilex_frontend_net
+    driver: bridge
+  backend_net:
+    name: reconcilex_backend_net
+    driver: bridge
+    internal: false
