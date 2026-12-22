@@ -36,6 +36,7 @@ from app.schemas.iam import (
     ApplicationSummary,
     CreateApplicationRequest,
     CreateTenantRequest,
+    SubsidiaryOverviewItem,
     SyncPermissionsRequest,
     TenantSummary,
     ToggleTenantAppRequest,
@@ -510,6 +511,88 @@ async def get_tenant_summary(session: AsyncSession, tenant_id: UUID) -> TenantSu
         enabled_apps=await _enabled_app_codes_for_tenant(session, t.id),
         created_at=t.created_at,
     )
+
+
+async def list_hq_subsidiaries(session: AsyncSession, *, hq_tenant_id: UUID) -> list[SubsidiaryOverviewItem]:
+    """Return real-time operational overview of direct child subsidiaries for an authorized GROUP_HQ tenant."""
+    from app.models.personnel_change import IAMPersonnelChangeRequest
+
+    subs = (
+        await session.execute(
+            select(IAMTenant)
+            .where(
+                IAMTenant.parent_tenant_id == hq_tenant_id,
+                IAMTenant.tenant_type == "SUBSIDIARY",
+            )
+            .order_by(IAMTenant.created_at.desc())
+        )
+    ).scalars().all()
+
+    items: list[SubsidiaryOverviewItem] = []
+    for sub in subs:
+        await apply_async_rls_context(session, sub.id, allow_switch=True)
+        user_count = int(
+            (
+                await session.scalar(
+                    select(func.count(IAMTenantMembership.id)).where(
+                        IAMTenantMembership.tenant_id == sub.id,
+                        IAMTenantMembership.status != "REMOVED",
+                    )
+                )
+            )
+            or 0
+        )
+        active_user_count = int(
+            (
+                await session.scalar(
+                    select(func.count(IAMTenantMembership.id)).where(
+                        IAMTenantMembership.tenant_id == sub.id,
+                        IAMTenantMembership.status == "ACTIVE",
+                    )
+                )
+            )
+            or 0
+        )
+        org_count = int(
+            (
+                await session.scalar(
+                    select(func.count(IAMOrgUnit.id)).where(
+                        IAMOrgUnit.tenant_id == sub.id,
+                        IAMOrgUnit.status == "ACTIVE",
+                    )
+                )
+            )
+            or 0
+        )
+        pending_pcr = int(
+            (
+                await session.scalar(
+                    select(func.count(IAMPersonnelChangeRequest.id)).where(
+                        IAMPersonnelChangeRequest.hq_tenant_id == hq_tenant_id,
+                        IAMPersonnelChangeRequest.status == "PENDING",
+                        (IAMPersonnelChangeRequest.source_tenant_id == sub.id)
+                        | (IAMPersonnelChangeRequest.target_tenant_id == sub.id),
+                    )
+                )
+            )
+            or 0
+        )
+        items.append(
+            SubsidiaryOverviewItem(
+                id=sub.id,
+                tenant_code=sub.tenant_code,
+                name=sub.name,
+                status=sub.status,
+                enabled_apps=await _enabled_app_codes_for_tenant(session, sub.id),
+                user_count=user_count,
+                active_user_count=active_user_count,
+                org_count=org_count,
+                pending_personnel_changes=pending_pcr,
+                created_at=sub.created_at,
+            )
+        )
+    await apply_async_rls_context(session, hq_tenant_id, allow_switch=True)
+    return items
 
 
 async def update_tenant_status(

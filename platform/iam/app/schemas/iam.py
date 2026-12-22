@@ -144,6 +144,19 @@ class TenantSummary(BaseModel):
     created_at: datetime
 
 
+class SubsidiaryOverviewItem(BaseModel):
+    id: UUID
+    tenant_code: str
+    name: str
+    status: str
+    enabled_apps: list[str] = Field(default_factory=list)
+    user_count: int = 0
+    active_user_count: int = 0
+    org_count: int = 0
+    pending_personnel_changes: int = 0
+    created_at: datetime
+
+
 class CreateApplicationRequest(BaseModel):
     app_code: str = Field(..., min_length=2, max_length=64, pattern=r"^[a-z0-9_]+$")
     name: str = Field(..., min_length=2, max_length=128)
@@ -448,8 +461,10 @@ class PersonnelChangeSummary(BaseModel):
     target_role_codes: list[str]
     reason: str
     requested_by: UUID
+    requester_name: str = ""
     requested_from_tenant_id: UUID
     reviewed_by: UUID | None = None
+    reviewer_name: str | None = None
     review_comment: str | None = None
     reviewed_at: datetime | None = None
     executed_at: datetime | None = None

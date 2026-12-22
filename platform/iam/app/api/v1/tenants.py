@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_tenant_db, require_perm
+from app.core.exceptions import ForbiddenError
 from app.core.rls import IdentityContext
 from app.domains import signing_service, tenant_service
 from app.domains.audit_service import record_audit_log
@@ -14,6 +15,7 @@ from app.schemas.iam import (
     ApplicationSummary,
     CreateApplicationRequest,
     CreateTenantRequest,
+    SubsidiaryOverviewItem,
     SyncPermissionsRequest,
     TenantSummary,
     ToggleTenantAppRequest,
@@ -45,6 +47,19 @@ async def create_tenant_endpoint(
     session: AsyncSession = Depends(get_tenant_db),
 ) -> ApiResponse[TenantSummary]:
     data = await tenant_service.create_tenant(session, payload=payload, actor_user_id=ctx.user_id)
+    return ApiResponse(data=data, trace_id=request.state.trace_id)
+
+
+@router.get("/tenants/subsidiaries", response_model=ApiResponse[list[SubsidiaryOverviewItem]])
+async def list_hq_subsidiaries_endpoint(
+    request: Request,
+    ctx: IdentityContext = Depends(require_perm("iam:group:switch_subsidiary")),
+    session: AsyncSession = Depends(get_tenant_db),
+) -> ApiResponse[list[SubsidiaryOverviewItem]]:
+    hq_tid = ctx.hq_tenant_id or (ctx.tenant_id if ctx.tenant_type == "GROUP_HQ" else None)
+    if not hq_tid:
+        raise ForbiddenError("Subsidiary overview is strictly restricted to authorized GROUP_HQ personnel")
+    data = await tenant_service.list_hq_subsidiaries(session, hq_tenant_id=hq_tid)
     return ApiResponse(data=data, trace_id=request.state.trace_id)
 
 

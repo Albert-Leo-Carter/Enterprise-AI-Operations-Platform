@@ -110,6 +110,17 @@ async def test_group_hq_seamless_switch_vs_subsidiary_strict_isolation(client):
     )
     assert r_escalate.status_code == 403
 
+    # GROUP_HQ can list its child subsidiaries with real counts; SUBSIDIARY gets 403!
+    r_subs_hq = await client.get("/api/v1/tenants/subsidiaries", headers=auth_headers(hq_tok["access_token"]))
+    assert r_subs_hq.status_code == 200, r_subs_hq.text
+    sub_codes = {s["tenant_code"]: s for s in r_subs_hq.json()["data"]}
+    assert {"sub_a", "sub_b"} <= set(sub_codes.keys())
+    assert sub_codes["sub_a"]["user_count"] >= 1
+    assert sub_codes["sub_a"]["org_count"] >= 1
+
+    r_subs_sub = await client.get("/api/v1/tenants/subsidiaries", headers=auth_headers(sub_a_tok["access_token"]))
+    assert r_subs_sub.status_code == 403
+
 
 async def test_personnel_change_promotion_to_hq_and_demotion_to_subsidiary(client):
     """End-to-end Group HQ <-> Subsidiary personnel lifecycle:

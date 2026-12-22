@@ -1,0 +1,28 @@
+# Opt-in Docker Compose override connecting ONLY reconcilex-api to EAOP IAM (eaop_iam_net)
+# and bundling shared/iam_sdk into the API/migrate image without altering the other 8 ReconcileX containers.
+#
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.iam-hybrid.yml up -d --build migrate api
+
+services:
+  migrate:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.hybrid
+      additional_contexts:
+        iam_sdk: ${EAOP_IAM_SDK_DIR:-../../shared/iam_sdk}
+
+  api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.hybrid
+      additional_contexts:
+        iam_sdk: ${EAOP_IAM_SDK_DIR:-../../shared/iam_sdk}
+    networks:
+      - backend_net
+      - eaop_iam_net
+
+networks:
+  eaop_iam_net:
+    external: true
+    name: eaop_iam_net

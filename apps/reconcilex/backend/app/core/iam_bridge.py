@@ -20,16 +20,25 @@ from app.core.exceptions import UnauthorizedError
 from app.core.tenant import TenantContext, apply_async_rls_context, set_tenant_context
 from app.models.tenant import Tenant, User
 
-# Allow seamless Monorepo import of shared/iam_sdk without requiring separate editable install
-_SHARED_SDK_DIR = Path(__file__).resolve().parents[5] / "shared" / "iam_sdk"
-if _SHARED_SDK_DIR.is_dir() and str(_SHARED_SDK_DIR) not in sys.path:
-    sys.path.insert(0, str(_SHARED_SDK_DIR))
+# Allow seamless import of shared/iam_sdk both inside Docker (/app/vendor/iam_sdk) and Monorepo (shared/iam_sdk)
+_bridge_parents = Path(__file__).resolve().parents
+for _sdk_candidate in (
+    *([_bridge_parents[2] / "vendor" / "iam_sdk"] if len(_bridge_parents) > 2 else []),
+    *([_bridge_parents[5] / "shared" / "iam_sdk"] if len(_bridge_parents) > 5 else []),
+):
+    if _sdk_candidate.is_dir() and str(_sdk_candidate) not in sys.path:
+        sys.path.insert(0, str(_sdk_candidate))
 
-from eaop_iam_sdk import (  # noqa: E402
-    IAMVerificationError,
-    IAMVerifier,
-    map_iam_permissions_to_reconcilex,
-)
+try:
+    from eaop_iam_sdk import (  # noqa: E402
+        IAMVerificationError,
+        IAMVerifier,
+        map_iam_permissions_to_reconcilex,
+    )
+except ImportError:  # Standalone ReconcileX in AUTH_MODE=local without Monorepo SDK
+    IAMVerificationError = Exception  # type: ignore[misc,assignment]
+    IAMVerifier = Any  # type: ignore[misc,assignment]
+    map_iam_permissions_to_reconcilex = None  # type: ignore[assignment]
 
 _verifier_singleton: IAMVerifier | None = None
 
