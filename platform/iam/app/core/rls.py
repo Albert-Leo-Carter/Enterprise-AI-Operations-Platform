@@ -68,6 +68,10 @@ def _reapply_iam_rls_on_begin(session: Session, _transaction, connection) -> Non
 async def apply_async_rls_context(
     session: AsyncSession, tenant_id: UUID, *, allow_switch: bool = False
 ) -> None:
+    prev_tid = session.sync_session.info.get("iam_tenant_id")
+    if prev_tid is not None and prev_tid != tenant_id and allow_switch:
+        # Flush pending ORM mutations under the current tenant's PG16 FORCE RLS before switching
+        await session.flush()
     bind_session_tenant(session, tenant_id, allow_switch=allow_switch)
     bind = session.get_bind()
     if bind is not None and bind.dialect.name == "postgresql":
