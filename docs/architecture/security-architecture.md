@@ -26,9 +26,21 @@
 
 ---
 
-## 3. 安全架构演进（未来规划）
+## 3. 集团统一身份认证与权限中心安全基线（已实现于 Phase 2 `platform/iam/`）
 
-- **集团统一 IAM / SSO（`platform/auth/`）**：对接企业 IdP（LDAP / SAML 2.0 / OIDC）、MFA 多因素认证与统一会话治理。
+| 防御层级 | 安全机制 | 当前状态 | 实测基线 |
+| :--- | :--- | :--- | :--- |
+| **非对称令牌与零共享私钥** | RS256 非对称签名 + `/.well-known/jwks.json` 公钥分发与零停机 `kid` 轮换；私钥以 MultiFernet 加密落库；Access Token 默认 15 分钟且严禁含密码/邮箱/大权限数组 | **已实现** | 自动化安全测试 + 虚拟机 `/health/ready` 与 JWKS 实测通过 |
+| **Refresh Token 重放熔断** | 不透明随机令牌（仅存 SHA-256 哈希）+ 一次性轮换；检测到已轮换令牌被重放立即熔断吊销全 `token_family_id` 并写 `TOKEN_REUSE_ALERT` | **已实现** | 自动化渗透测试通过 |
+| **三级租户单向隔离** | `PLATFORM` / `GROUP_HQ` / `SUBSIDIARY` 严格分层：仅总部授权人员可向子公司无感切换（只读监管视角）；子公司严禁跨子公司查看或切换（`403` 硬拦截 + 审计） | **已实现** | 自动化权限与隔离测试通过 |
+| **集团↔子公司人员调动闭环** | 子公司 `SUBSIDIARY_HR_LIAISON` 提报、集团 `GROUP_HR_APPROVER` 审批（SoD 禁自批）；降职/空降至子公司强制撤出全部集团权限与切换权，批准瞬间递增 `token_version` 并吊销旧会话 | **已实现** | 端到端升职/降职空降/跨子公司调动用例实测通过 |
+| **IAM 数据库级隔离与防篡改** | 独立 `eaop_iam` 库双非超管角色（`NOBYPASSRLS`）；**11 张租户表强制 `FORCE ROW LEVEL SECURITY`**（含跨级审批表精细策略）+ **2 个 Append-Only 触发器**保护 `iam_login_logs` 与 `iam_audit_logs` | **已实现** | CentOS 虚拟机 PG16 + Redis 7 实库 `test_pg16_live_rls_iam.py` 2/2 通过 |
+
+---
+
+## 4. 安全架构演进（未来规划）
+
+- **联邦身份与 MFA（`platform/iam/` 演进）**：对接企业外部 IdP（LDAP / SAML 2.0 / OIDC）、TOTP/WebAuthn MFA 多因素认证。
 - **KMS / Vault 密钥托管（`infrastructure/`）**：将 MultiFernet 主密钥与数据库动态凭据交由集团 KMS / HashiCorp Vault 托管并自动轮换。
 - **SIEM 安全事件联动与 DLP**：将 `PERMISSION_DENIED`、冷归档校验告警、Webhook 验签失败等高危审计事件实时推送至集团安全运营中心。
 - **供应链安全 CI**：在 `.github/workflows/` 中增加依赖漏洞扫描（`pip-audit` / `npm audit`）、SAST 与 Secret Scanning 门禁。

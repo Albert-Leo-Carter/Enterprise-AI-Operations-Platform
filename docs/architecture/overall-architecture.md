@@ -84,9 +84,9 @@ flowchart TB
 
 | 架构域 | 对应目录 | 当前状态 | 说明 |
 | :--- | :--- | :--- | :--- |
-| 跨系统业财对账平台（ReconcileX V1.2.1） | `apps/reconcilex/` | **已实现** | 完整前后端、PG16 FORCE RLS、DuckDB 对账引擎、跨期挂账、LangGraph 只读归因、分级审批、SFTP/API/Webhook 连接器、ZSTD 冷归档与运维观测台 |
-| 集团 Monorepo 工程骨架与架构文档 | 根目录、`docs/architecture/` | **正在建设** | 本阶段完成仓库初始化、目录规范、安全红线、CI 模板与核心架构文档体系 |
-| 集团统一基础能力服务抽离 | `platform/*` | **未来规划** | 后续从 ReconcileX 沉淀统一 SSO/OIDC、跨应用 RBAC、集团组织树、通用审批与集中审计服务 |
+| 跨系统业财对账平台（ReconcileX V1.2.1 + 双轨 IAM） | `apps/reconcilex/` | **已实现** | 完整前后端、PG16 FORCE RLS、DuckDB 对账引擎、跨期挂账、LangGraph 只读归因、分级审批、自动化连接器、ZSTD 冷归档、双轨 `AUTH_MODE=local/hybrid/iam` 接入 |
+| 集团统一身份认证与权限中心（EAOP IAM） | `platform/iam/`、`shared/iam_sdk/` | **已实现（Phase 2）** | 模块化单体聚合 Auth/RBAC/Tenant/Org/Audit：RS256 JWKS 轮换、Refresh 重放熔断、集团总部无感切换与子公司绝对隔离、集团↔子公司人员调动审批流、11 表 PG16 FORCE RLS + 2 Append-Only 触发器 |
+| 集团工作流与跨应用审批底座 | `platform/workflow/`、`platform/approval/` | **未来规划** | 后续演进抽离通用审批与长周期工作流引擎 |
 | 集团统一 AI 平台 | `ai/*` | **未来规划** | 统一 Model Gateway（多模型路由/限流/计费）、企业知识库、RAG 引擎、Agent 编排与长期记忆 |
 | 集团统一数据平台 | `data/*` | **未来规划** | 跨应用数据交换总线、统一元数据目录、数据质量规则库与字段级血缘图谱 |
 | 集团公共运维与可观测基建 | `infrastructure/*` | **未来规划** | 统一 Docker/K8s 部署基线、Grafana+Prometheus 大盘、集中日志（Loki/ELK）与 Flower/告警联动 |

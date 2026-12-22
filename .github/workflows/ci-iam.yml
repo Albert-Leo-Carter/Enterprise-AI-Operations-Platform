@@ -1,0 +1,87 @@
+name: CI - EAOP Platform IAM
+
+on:
+  push:
+    branches: [main, develop]
+    paths:
+      - "platform/iam/**"
+      - "shared/iam_sdk/**"
+      - ".github/workflows/ci-iam.yml"
+  pull_request:
+    branches: [main, develop]
+    paths:
+      - "platform/iam/**"
+      - "shared/iam_sdk/**"
+
+jobs:
+  iam-unit-and-security:
+    name: IAM Unit, Security & Group-Subsidiary Governance Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: platform/iam
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Verify Alembic migration
+        env:
+          SYNC_DATABASE_URL: sqlite:///./ci_iam_mig.db
+          DATABASE_URL: sqlite+aiosqlite:///./ci_iam_mig.db
+        run: alembic upgrade head && rm -f ci_iam_mig.db
+      - name: Run pytest suite
+        run: pytest -v
+
+  iam-live-pg16-rls:
+    name: IAM Live PostgreSQL 16 FORCE RLS & Redis 7 Tests
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-bookworm
+        env:
+          POSTGRES_DB: eaop_iam
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_super_password_123
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6380:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    defaults:
+      run:
+        working-directory: platform/iam
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Provision non-superuser NOBYPASSRLS roles & migrate
+        env:
+          PGPASSWORD: ci_super_password_123
+          MIGRATION_DATABASE_URL: postgresql+psycopg://eaop_iam_owner:ci_owner_pwd_123@127.0.0.1:5433/eaop_iam
+        run: |
+          psql -h 127.0.0.1 -p 5433 -U postgres -d eaop_iam -c "CREATE ROLE eaop_iam_owner LOGIN PASSWORD 'ci_owner_pwd_123' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;"
+          psql -h 127.0.0.1 -p 5433 -U postgres -d eaop_iam -c "CREATE ROLE eaop_iam_app LOGIN PASSWORD 'ci_app_pwd_123' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;"
+          psql -h 127.0.0.1 -p 5433 -U postgres -d eaop_iam -c "GRANT CREATE, USAGE ON SCHEMA public TO eaop_iam_owner; ALTER SCHEMA public OWNER TO eaop_iam_owner; GRANT USAGE ON SCHEMA public TO eaop_iam_app;"
+          alembic upgrade head
+      - name: Run live PG16 FORCE RLS, Append-Only Trigger & Redis 7 tests
+        env:
+          IAM_PG16_TEST_APP_URL: postgresql+psycopg://eaop_iam_app:ci_app_pwd_123@127.0.0.1:5433/eaop_iam
+          IAM_REDIS7_TEST_URL: redis://127.0.0.1:6380/0
+        run: pytest --noconftest -v tests/test_pg16_live_rls_iam.py
