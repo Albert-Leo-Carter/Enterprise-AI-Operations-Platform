@@ -85,7 +85,14 @@ async def _build_pcr_summary(session: AsyncSession, req: IAMPersonnelChangeReque
             )
         ).scalars().all()
     }
-    user = await session.scalar(select(IAMUser).where(IAMUser.id == req.target_user_id))
+    user_ids = [uid for uid in (req.target_user_id, req.requested_by, req.reviewed_by) if uid is not None]
+    users_map = {
+        u.id: u
+        for u in (await session.execute(select(IAMUser).where(IAMUser.id.in_(user_ids)))).scalars().all()
+    }
+    user = users_map.get(req.target_user_id)
+    requester = users_map.get(req.requested_by)
+    reviewer = users_map.get(req.reviewed_by) if req.reviewed_by else None
     return PersonnelChangeSummary(
         id=req.id,
         hq_tenant_id=req.hq_tenant_id,
@@ -103,8 +110,10 @@ async def _build_pcr_summary(session: AsyncSession, req: IAMPersonnelChangeReque
         target_role_codes=list(req.target_role_codes or []),
         reason=req.reason,
         requested_by=req.requested_by,
+        requester_name=requester.display_name if requester else "",
         requested_from_tenant_id=req.requested_from_tenant_id,
         reviewed_by=req.reviewed_by,
+        reviewer_name=reviewer.display_name if reviewer else None,
         review_comment=req.review_comment,
         reviewed_at=req.reviewed_at,
         executed_at=req.executed_at,
