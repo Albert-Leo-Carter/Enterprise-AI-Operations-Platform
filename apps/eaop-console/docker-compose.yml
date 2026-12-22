@@ -1,0 +1,28 @@
+# Independent deployment for Layer 1 EAOP Enterprise Intelligence Center (Port 8092).
+# Reuses existing external eaop_iam_net. Zero new DB or Redis volumes.
+# Per Phase 3 M2 VM disk rules, do NOT run heavy VM builds until M8 disk check & approval.
+
+name: eaop-console
+
+services:
+  eaop-console:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: eaop-console
+    restart: unless-stopped
+    mem_limit: 128m
+    ports:
+      - "${EAOP_CONSOLE_BIND_HOST:-0.0.0.0}:${EAOP_CONSOLE_PORT:-8092}:80"
+    networks:
+      - eaop_iam_net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/healthz || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+networks:
+  eaop_iam_net:
+    external: true
+    name: ${EAOP_IAM_NETWORK:-eaop_iam_net}

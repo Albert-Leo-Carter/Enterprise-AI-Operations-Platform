@@ -1,0 +1,59 @@
+/* Restrained enterprise animations with strict reduced-motion respect */
+
+@keyframes eaop-pulse-ring {
+  0% {
+    transform: scale(0.95);
+    opacity: 0.75;
+  }
+  70% {
+    transform: scale(2.15);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(2.15);
+    opacity: 0;
+  }
+}
+
+@keyframes eaop-flow-dash {
+  to {
+    stroke-dashoffset: -24;
+  }
+}
+
+.eaop-route-enter-active,
+.eaop-route-leave-active {
+  transition: opacity var(--eaop-duration-fast) var(--eaop-ease-standard),
+    transform var(--eaop-duration-fast) var(--eaop-ease-standard);
+}
+
+.eaop-route-enter-from {
+  opacity: 0;
+  transform: translateY(6px);
+}
+
+.eaop-route-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
+.eaop-edge-animated {
+  stroke-dasharray: 6 6;
+  animation: eaop-flow-dash 1.2s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .eaop-pulse-halo,
+  .eaop-edge-animated {
+    animation: none !important;
+  }
+  .eaop-route-enter-active,
+  .eaop-route-leave-active {
+    transition: none !important;
+  }
+}
+
+[data-motion='reduced'] .eaop-pulse-halo,
+[data-motion='reduced'] .eaop-edge-animated {
+  animation: none !important;
+}

@@ -1,0 +1,108 @@
+/* ==========================================================================
+   EAOP Enterprise Intelligence Center — Unified Design System Tokens
+   Style: Futuristic Enterprise Intelligence Center / Premium Dark SaaS
+   ========================================================================== */
+
+:root {
+  /* 1. Color Tokens — Deep Space & Midnight Obsidian Canvas */
+  --eaop-bg-void: #030712;
+  --eaop-bg-base: #060d1f;
+  --eaop-bg-elevated: #0b152c;
+  --eaop-bg-surface: #0f1c38;
+  --eaop-bg-glass: rgba(13, 25, 48, 0.68);
+  --eaop-bg-glass-strong: rgba(11, 21, 44, 0.86);
+  --eaop-bg-glass-hover: rgba(19, 36, 68, 0.82);
+
+  /* 2. Brand & AI Accent Color Tokens */
+  --eaop-primary: #38bdf8;
+  --eaop-primary-strong: #2563eb;
+  --eaop-primary-soft: rgba(56, 189, 248, 0.14);
+  --eaop-cyan: #22d3ee;
+  --eaop-cyan-soft: rgba(34, 211, 238, 0.12);
+  --eaop-ai-violet: #8b5cf6;
+  --eaop-ai-violet-bright: #a78bfa;
+  --eaop-ai-violet-soft: rgba(139, 92, 246, 0.16);
+
+  /* 3. Telemetry & Semantic Status Tokens */
+  --eaop-success: #10b981;
+  --eaop-success-soft: rgba(16, 185, 129, 0.14);
+  --eaop-warning: #f59e0b;
+  --eaop-warning-soft: rgba(245, 158, 11, 0.15);
+  --eaop-danger: #ef4444;
+  --eaop-danger-soft: rgba(239, 68, 68, 0.16);
+  --eaop-planned: #64748b;
+  --eaop-planned-soft: rgba(100, 116, 139, 0.18);
+
+  /* 4. Typography Tokens */
+  --eaop-font-sans: 'Inter', 'Plus Jakarta Sans', 'PingFang SC', 'Microsoft YaHei', system-ui, -apple-system, sans-serif;
+  --eaop-font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --eaop-text-primary: #f1f5f9;
+  --eaop-text-secondary: #94a3b8;
+  --eaop-text-muted: #64748b;
+  --eaop-text-xs: 11px;
+  --eaop-text-sm: 13px;
+  --eaop-text-base: 14px;
+  --eaop-text-lg: 16px;
+  --eaop-text-xl: 20px;
+  --eaop-text-2xl: 26px;
+
+  /* 5. Spacing Tokens (4px Grid) */
+  --eaop-space-1: 4px;
+  --eaop-space-2: 8px;
+  --eaop-space-3: 12px;
+  --eaop-space-4: 16px;
+  --eaop-space-5: 20px;
+  --eaop-space-6: 24px;
+  --eaop-space-8: 32px;
+
+  /* 6. Radius Tokens */
+  --eaop-radius-sm: 6px;
+  --eaop-radius-md: 12px;
+  --eaop-radius-lg: 16px;
+  --eaop-radius-pill: 9999px;
+
+  /* 7. Border Tokens */
+  --eaop-border-subtle: rgba(148, 163, 184, 0.14);
+  --eaop-border-medium: rgba(148, 163, 184, 0.24);
+  --eaop-border-glow: rgba(56, 189, 248, 0.34);
+  --eaop-border-ai: rgba(139, 92, 246, 0.38);
+
+  /* 8. Shadow & Blur Tokens */
+  --eaop-blur-glass: blur(14px);
+  --eaop-shadow-card: 0 12px 32px -14px rgba(2, 6, 23, 0.78), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  --eaop-shadow-hover: 0 16px 38px -12px rgba(37, 99, 235, 0.28), 0 0 0 1px rgba(56, 189, 248, 0.32);
+  --eaop-shadow-ai: 0 16px 38px -12px rgba(139, 92, 246, 0.24), 0 0 0 1px rgba(139, 92, 246, 0.34);
+
+  /* 9. Animation Tokens */
+  --eaop-ease-standard: cubic-bezier(0.22, 1, 0.36, 1);
+  --eaop-duration-fast: 150ms;
+  --eaop-duration-base: 220ms;
+  --eaop-duration-slow: 360ms;
+
+  /* 10. Component & Layout Tokens */
+  --eaop-sidebar-width: 248px;
+  --eaop-sidebar-collapsed: 68px;
+  --eaop-topbar-height: 60px;
+
+  /* 11. Element Plus Dark Mode Alignment */
+  --el-color-primary: #38bdf8;
+  --el-color-primary-light-3: #60a5fa;
+  --el-color-primary-dark-2: #2563eb;
+  --el-color-success: #10b981;
+  --el-color-warning: #f59e0b;
+  --el-color-danger: #ef4444;
+  --el-bg-color: #0b152c;
+  --el-bg-color-page: #060d1f;
+  --el-bg-color-overlay: #0f1c38;
+  --el-text-color-primary: #f1f5f9;
+  --el-text-color-regular: #cbd5e1;
+  --el-text-color-secondary: #94a3b8;
+  --el-text-color-placeholder: #64748b;
+  --el-border-color: rgba(148, 163, 184, 0.18);
+  --el-border-color-light: rgba(148, 163, 184, 0.14);
+  --el-border-color-lighter: rgba(148, 163, 184, 0.1);
+  --el-fill-color-blank: rgba(11, 21, 44, 0.65);
+  --el-fill-color-light: rgba(30, 41, 59, 0.45);
+  --el-fill-color-lighter: rgba(15, 23, 42, 0.45);
+  --el-mask-color: rgba(3, 7, 18, 0.72);
+}

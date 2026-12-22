@@ -1,0 +1,350 @@
+import type { ApiContractDescriptor, BusinessApplicationItem, OrchestrationGraphContract } from '@/types/console'
+
+function resolvePortalOrigin(port: number): string {
+  if (typeof window !== 'undefined' && window.location?.hostname) {
+    return `${window.location.protocol}//${window.location.hostname}:${port}`
+  }
+  return `http://localhost:${port}`
+}
+
+export const EXTERNAL_PORTALS = {
+  reconcilexUrl: import.meta.env.VITE_RECONCILEX_URL || resolvePortalOrigin(8088),
+  iamAdminUrl: import.meta.env.VITE_IAM_ADMIN_URL || resolvePortalOrigin(8091),
+} as const
+
+/**
+ * Third-layer independent business applications catalog.
+ * Strictly distinguishes LIVE systems from PLANNED systems per EAOP Phase 3 M2 rules.
+ */
+export const BUSINESS_APPLICATIONS_CATALOG: readonly BusinessApplicationItem[] = [
+  {
+    app_code: 'reconcilex',
+    name: 'ReconcileX 跨系统智能对账平台',
+    english_name: 'ReconcileX',
+    domain: '业财对账与风控闭环',
+    description:
+      '面向电商 OMS、第三方支付渠道与 ERP 的确定性业财核对平台，支持 1:1 / 1:N / N:1 / 三方联合对账、跨期挂账、异常聚类、LangGraph 只读归因与 ZSTD 冷归档。',
+    status: 'LIVE',
+    version_label: 'V1.2.1 · AUTH_MODE=hybrid',
+    entry_url: EXTERNAL_PORTALS.reconcilexUrl,
+    required_permissions: [
+      'reconcilex:datasource:read',
+      'reconcilex:import:read',
+      'reconcilex:exception:read',
+      'reconcilex:audit_log:read',
+    ],
+    capabilities: ['Decimal 银行家舍入', 'PG16 29表 FORCE RLS', 'SFTP/API/Webhook 连接器', 'DuckDB 确定性引擎'],
+    owner_layer: 'apps/reconcilex/',
+  },
+  {
+    app_code: 'supplychainx',
+    name: 'SupplyChainX 供应链智能运营平台',
+    english_name: 'SupplyChainX',
+    domain: '供应链计划与履约协同',
+    description: '面向多仓补货预测、供应商履约协同、库存周转优化与异常预警的集团级供应链智能运营系统。',
+    status: 'PLANNED',
+    version_label: 'PLANNED · Phase 4 规划中',
+    entry_url: null,
+    required_permissions: ['supplychainx:workspace:read'],
+    capabilities: ['需求预测', '智能补货协同', '供应商履约风控', 'WMS/ERP 统一集成'],
+    owner_layer: 'apps/supplychainx/ (规划)',
+  },
+  {
+    app_code: 'industrialx',
+    name: 'IndustrialX 工业智能运维平台',
+    english_name: 'IndustrialX',
+    domain: '设备预测性维护与工业质检',
+    description: '面向制造产线 IoT 传感遥测监控、预测性维护、工艺异常诊断与工单闭环的工业智能运维系统。',
+    status: 'PLANNED',
+    version_label: 'PLANNED · Phase 4 规划中',
+    entry_url: null,
+    required_permissions: ['industrialx:workspace:read'],
+    capabilities: ['设备健康孪生', '预测性维护', '工艺质检归因', '工单联动'],
+    owner_layer: 'apps/industrialx/ (规划)',
+  },
+  {
+    app_code: 'financex',
+    name: 'FinanceX 金融业务与风险管理平台',
+    english_name: 'FinanceX',
+    domain: '资金风控与合规反欺诈',
+    description: '面向集团司库资金头寸、交易反欺诈监测、信用评级与金融监管合规报送的智能风险管理平台。',
+    status: 'PLANNED',
+    version_label: 'PLANNED · Phase 4 规划中',
+    entry_url: null,
+    required_permissions: ['financex:workspace:read'],
+    capabilities: ['实时交易风控', '资金流动性监测', '合规报告辅助', 'SoD 双人审批'],
+    owner_layer: 'apps/financex/ (规划)',
+  },
+  {
+    app_code: 'assetx',
+    name: 'AssetX 企业资产管理平台',
+    english_name: 'AssetX',
+    domain: '固定资产与数字化资产全生命周期',
+    description: '面向集团固定资产、IT 基础设施与软件许可证的采购、折旧、盘点与效能分析管理系统。',
+    status: 'PLANNED',
+    version_label: 'PLANNED · Phase 4 规划中',
+    entry_url: null,
+    required_permissions: ['assetx:workspace:read'],
+    capabilities: ['全生命周期台账', '自动折旧核算', '智能盘点', '利用率分析'],
+    owner_layer: 'apps/assetx/ (规划)',
+  },
+] as const
+
+export const MODEL_GATEWAY_CONTRACTS: readonly ApiContractDescriptor[] = [
+  {
+    id: 'mg-providers',
+    method: 'GET',
+    endpoint: '/ai-api/api/v1/ai/providers',
+    summary: '查询多厂商模型供应商与加密密钥脱敏摘要（OpenAI / Qwen / DeepSeek / Gemini / Claude / vLLM / Ollama）',
+    stage: 'NOT_CONNECTED_M3',
+    required_permission: 'ai:model:read',
+  },
+  {
+    id: 'mg-models',
+    method: 'GET',
+    endpoint: '/ai-api/api/v1/ai/models',
+    summary: '查询租户已授权模型列表、健康状态、RPM/TPM 限流配额与 Decimal(18,6) 计费单价',
+    stage: 'NOT_CONNECTED_M3',
+    required_permission: 'ai:model:read',
+  },
+  {
+    id: 'mg-routing',
+    method: 'GET',
+    endpoint: '/ai-api/api/v1/ai/routing-policies',
+    summary: '查询模型优先级路由、权重分配、熔断阈值与自动降级策略',
+    stage: 'NOT_CONNECTED_M3',
+    required_permission: 'ai:model:read',
+  },
+  {
+    id: 'mg-chat',
+    method: 'POST',
+    endpoint: '/ai-api/api/v1/ai/chat/completions',
+    summary: '统一大模型推理入口（IAM 验签、Redis 限流、Token 与成本计量、Append-Only 审计）',
+    stage: 'NOT_CONNECTED_M3',
+    required_permission: 'ai:model:invoke',
+  },
+] as const
+
+export const AGENT_ENGINE_CONTRACTS: readonly ApiContractDescriptor[] = [
+  {
+    id: 'ag-list',
+    method: 'GET',
+    endpoint: '/ai-api/api/v1/ai/agents',
+    summary: '查询本租户已注册的单 Agent 与多 Agent 定义、绑定工具和知识库配置',
+    stage: 'NOT_CONNECTED_M4',
+    required_permission: 'ai:agent:read',
+  },
+  {
+    id: 'ag-run',
+    method: 'POST',
+    endpoint: '/ai-api/api/v1/ai/runs',
+    summary: '发起 Agent 任务执行（强制继承当前用户 IAM 身份上下文，支持超时与取消）',
+    stage: 'NOT_CONNECTED_M4',
+    required_permission: 'ai:agent:run',
+  },
+  {
+    id: 'ag-graph',
+    method: 'GET',
+    endpoint: '/ai-api/api/v1/ai/runs/{run_id}/graph',
+    summary: '读取 LangGraph 真实节点拓扑、输入输出快照、检查点 ID 与错误堆栈',
+    stage: 'NOT_CONNECTED_M5',
+    required_permission: 'ai:agent:read',
+  },
+  {
+    id: 'ag-stream',
+    method: 'SSE',
+    endpoint: '/ai-api/api/v1/ai/runs/{run_id}/stream',
+    summary: '实时订阅多 Agent 节点状态跃迁与 HITL 审批挂起事件',
+    stage: 'NOT_CONNECTED_M5',
+    required_permission: 'ai:agent:read',
+  },
+  {
+    id: 'ag-approval',
+    method: 'POST',
+    endpoint: '/ai-api/api/v1/ai/approvals/{approval_id}/review',
+    summary: '高风险多 Agent 动作人工审批（强制 SoD 禁自批，批准后从 PG 检查点恢复执行）',
+    stage: 'NOT_CONNECTED_M5',
+    required_permission: 'ai:approval:review',
+  },
+] as const
+
+export const RAG_MEMORY_CONTRACTS: readonly ApiContractDescriptor[] = [
+  {
+    id: 'kb-list',
+    method: 'GET',
+    endpoint: '/ai-api/api/v1/ai/knowledge-bases',
+    summary: '查询租户隔离知识库列表、文档解析/切片/Embedding 与向量后端状态',
+    stage: 'NOT_CONNECTED_M6',
+    required_permission: 'ai:kb:read',
+  },
+  {
+    id: 'kb-upload',
+    method: 'POST',
+    endpoint: '/ai-api/api/v1/ai/knowledge-bases/{kb_id}/documents',
+    summary: '上传企业制度/SOP/案例文档并触发异步解析、Chunk 切分与向量入库',
+    stage: 'NOT_CONNECTED_M6',
+    required_permission: 'ai:kb:manage',
+  },
+  {
+    id: 'rag-query',
+    method: 'POST',
+    endpoint: '/ai-api/api/v1/ai/rag/query',
+    summary: '执行 BM25 + 向量混合检索、RRF 融合、Reranker 重排与引用溯源（租户前置过滤）',
+    stage: 'NOT_CONNECTED_M6',
+    required_permission: 'ai:kb:query',
+  },
+  {
+    id: 'mem-list',
+    method: 'GET',
+    endpoint: '/ai-api/api/v1/ai/memories',
+    summary: '检索五层受控记忆（短期会话 / 长期用户 / Agent 运行 / 业务任务 / 企业知识）与 TTL 治理',
+    stage: 'NOT_CONNECTED_M6',
+    required_permission: 'ai:memory:read',
+  },
+] as const
+
+export const OBSERVABILITY_CONTRACTS: readonly ApiContractDescriptor[] = [
+  {
+    id: 'obs-overview',
+    method: 'GET',
+    endpoint: '/ai-api/api/v1/ai/observability/overview',
+    summary: '按租户/组织/时间窗口汇总模型调用量、Token、Decimal 成本、Agent 成功率与 P95 延迟',
+    stage: 'NOT_CONNECTED_M7',
+    required_permission: 'ai:observability:read',
+  },
+  {
+    id: 'obs-trends',
+    method: 'GET',
+    endpoint: '/ai-api/api/v1/ai/observability/trends',
+    summary: '读取模型调用趋势、Token 趋势与异常任务分布时序数据',
+    stage: 'NOT_CONNECTED_M7',
+    required_permission: 'ai:observability:read',
+  },
+] as const
+
+/**
+ * Architectural topology schema preview ONLY for visualizing the LangGraph Monitor UI layout
+ * before M5 backend execution streams exist. Explicitly marked `is_schema_preview: true` and
+ * NEVER mixed with live business metrics.
+ */
+export const LANGGRAPH_ARCHITECTURE_SCHEMA_PREVIEW: OrchestrationGraphContract = {
+  run_id: 'SCHEMA_PREVIEW_ONLY',
+  orchestration_mode: 'SUPERVISOR',
+  is_schema_preview: true,
+  status: 'WAITING_APPROVAL',
+  nodes: [
+    {
+      id: 'supervisor_router',
+      label: 'Supervisor 意图调度节点',
+      node_type: 'AGENT',
+      status: 'COMPLETED',
+      order: 1,
+      x: 70,
+      y: 145,
+      checkpoint_id: 'schema-chk-01',
+      latency_ms: null,
+      tokens: null,
+      input_preview: { note: '契约结构示例：接收已通过 IAM 验签的不可变身份上下文与任务指令' },
+      output_preview: { route: 'knowledge_researcher', risk_assessment: 'REQUIRES_EVIDENCE' },
+      error_message: null,
+      log_lines: ['[SCHEMA] 继承 VerifiedIdentity (tenant_id 只读锁定)', '[SCHEMA] 分配子任务至知识检索 Agent'],
+    },
+    {
+      id: 'model_gateway_node',
+      label: 'Model Gateway 推理节点',
+      node_type: 'MODEL',
+      status: 'COMPLETED',
+      order: 2,
+      x: 300,
+      y: 65,
+      checkpoint_id: 'schema-chk-02',
+      latency_ms: null,
+      tokens: null,
+      input_preview: { routing_policy: 'PRIORITY_FALLBACK', provider: 'M3 统一模型网关契约' },
+      output_preview: { finish_reason: 'tool_calls', cost_precision: 'Decimal(18,6)' },
+      error_message: null,
+      log_lines: ['[SCHEMA] 走统一模型路由、Redis 限流与加密 API Key 代理'],
+    },
+    {
+      id: 'rag_tool_node',
+      label: 'RAG / MCP 工具执行节点',
+      node_type: 'TOOL',
+      status: 'COMPLETED',
+      order: 3,
+      x: 300,
+      y: 225,
+      checkpoint_id: 'schema-chk-03',
+      latency_ms: null,
+      tokens: null,
+      input_preview: { tool_protocol: 'FUNCTION_CALLING / MCP', iam_recheck: true },
+      output_preview: { tenant_filter_enforced: true, citations_required: true },
+      error_message: null,
+      log_lines: ['[SCHEMA] 执行用户权限 ∩ Agent 工具集二次校验', '[SCHEMA] 写入 Append-Only 工具审计流水'],
+    },
+    {
+      id: 'risk_branch_node',
+      label: '确定性护栏与风险分支',
+      node_type: 'CONDITION',
+      status: 'COMPLETED',
+      order: 4,
+      x: 540,
+      y: 145,
+      checkpoint_id: 'schema-chk-04',
+      latency_ms: null,
+      tokens: null,
+      input_preview: { guardrail_rules: ['NO_LLM_ARITHMETIC', 'TENANT_ISOLATION', 'HIGH_RISK_HITL'] },
+      output_preview: { branch: 'HIGH_RISK_WRITE_APPROVAL' },
+      error_message: null,
+      log_lines: ['[SCHEMA] 命中高风险写操作策略，路由至人工审批门控'],
+    },
+    {
+      id: 'hitl_approval_node',
+      label: 'HITL 人工审批门控 (SoD)',
+      node_type: 'APPROVAL',
+      status: 'WAITING_APPROVAL',
+      order: 5,
+      x: 770,
+      y: 145,
+      checkpoint_id: 'schema-chk-05',
+      latency_ms: null,
+      tokens: null,
+      input_preview: { sod_policy: 'requested_by != reviewed_by', interrupt_state: 'PG16_CHECKPOINT_PERSISTED' },
+      output_preview: { awaiting: '待 M5 后端接入真实人工审批恢复接口' },
+      error_message: null,
+      log_lines: ['[SCHEMA] LangGraph interrupt() 持久化检查点，等待异人审批恢复'],
+    },
+  ],
+  edges: [
+    { source: 'supervisor_router', target: 'model_gateway_node', label: '推理规划' },
+    { source: 'supervisor_router', target: 'rag_tool_node', label: '取证调用' },
+    { source: 'model_gateway_node', target: 'risk_branch_node', label: '草案输出' },
+    { source: 'rag_tool_node', target: 'risk_branch_node', label: '证据链' },
+    { source: 'risk_branch_node', target: 'hitl_approval_node', label: 'risk=HIGH', conditional: true, active: true },
+  ],
+}
+
+const LAST_VISIT_STORAGE_KEY = 'eaop_console_app_last_visit'
+
+export function recordLocalAppVisit(tenantCode: string, appCode: string): string {
+  const now = new Date().toISOString()
+  try {
+    const raw = localStorage.getItem(LAST_VISIT_STORAGE_KEY)
+    const map: Record<string, string> = raw ? (JSON.parse(raw) as Record<string, string>) : {}
+    map[`${tenantCode}:${appCode}`] = now
+    localStorage.setItem(LAST_VISIT_STORAGE_KEY, JSON.stringify(map))
+  } catch {
+    // Ignore storage quota errors
+  }
+  return now
+}
+
+export function getLocalAppLastVisit(tenantCode: string, appCode: string): string | null {
+  try {
+    const raw = localStorage.getItem(LAST_VISIT_STORAGE_KEY)
+    if (!raw) return null
+    const map = JSON.parse(raw) as Record<string, string>
+    return map[`${tenantCode}:${appCode}`] ?? null
+  } catch {
+    return null
+  }
+}
