@@ -1,0 +1,136 @@
+@tailwind components;
+@tailwind utilities;
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  font-family: var(--eaop-font-sans);
+  background-color: var(--eaop-bg-void);
+  color: var(--eaop-text-primary);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Deep-space subtle coordinate grid & restrained ambient radial fields */
+.eaop-space-backdrop {
+  position: relative;
+  background-color: var(--eaop-bg-base);
+  background-image:
+    radial-gradient(ellipse 68% 48% at 14% 0%, rgba(37, 99, 235, 0.14), transparent 70%),
+    radial-gradient(ellipse 52% 40% at 88% 8%, rgba(139, 92, 246, 0.11), transparent 72%),
+    linear-gradient(rgba(148, 163, 184, 0.045) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(148, 163, 184, 0.045) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 36px 36px, 36px 36px;
+}
+
+[data-motion='reduced'] .eaop-space-backdrop {
+  background-image:
+    radial-gradient(ellipse 68% 48% at 14% 0%, rgba(37, 99, 235, 0.1), transparent 70%),
+    radial-gradient(ellipse 52% 40% at 88% 8%, rgba(139, 92, 246, 0.08), transparent 72%);
+}
+
+.tabular-num {
+  font-variant-numeric: tabular-nums;
+}
+
+.font-mono-code {
+  font-family: var(--eaop-font-mono);
+}
+
+.eaop-page-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: var(--eaop-space-4);
+  margin-bottom: var(--eaop-space-5);
+  flex-wrap: wrap;
+}
+
+.eaop-page-title {
+  margin: 0;
+  font-size: var(--eaop-text-xl);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--eaop-text-primary);
+  display: flex;
+  align-items: center;
+  gap: var(--eaop-space-3);
+}
+
+.eaop-page-subtitle {
+  margin: 6px 0 0;
+  font-size: var(--eaop-text-sm);
+  color: var(--eaop-text-secondary);
+  line-height: 1.5;
+}
+
+.eaop-code-pill {
+  font-family: var(--eaop-font-mono);
+  font-size: 12px;
+  color: var(--eaop-cyan);
+  background: rgba(34, 211, 238, 0.1);
+  border: 1px solid rgba(34, 211, 238, 0.22);
+  padding: 2px 7px;
+  border-radius: var(--eaop-radius-sm);
+}
+
+.eaop-code-block {
+  background: rgba(3, 7, 18, 0.84);
+  border: 1px solid var(--eaop-border-subtle);
+  color: #cbd5e1;
+  padding: var(--eaop-space-3);
+  border-radius: var(--eaop-radius-sm);
+  font-family: var(--eaop-font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* Element Plus dark refinements aligned strictly to EAOP Tokens */
+.el-table {
+  --el-table-bg-color: transparent;
+  --el-table-tr-bg-color: transparent;
+  --el-table-header-bg-color: rgba(15, 28, 56, 0.72);
+  --el-table-row-hover-bg-color: rgba(56, 189, 248, 0.08);
+  --el-table-border-color: var(--eaop-border-subtle);
+  --el-table-text-color: var(--eaop-text-primary);
+  --el-table-header-text-color: var(--eaop-text-secondary);
+}
+
+.el-drawer,
+.el-dialog {
+  background: var(--eaop-bg-elevated) !important;
+  border: 1px solid var(--eaop-border-medium) !important;
+}
+
+.el-descriptions__body {
+  background: transparent !important;
+}
+
+/* Refined dark scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.24);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(56, 189, 248, 0.45);
+}
