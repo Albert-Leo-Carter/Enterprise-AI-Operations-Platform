@@ -20,6 +20,8 @@ class Tenant(Base, TimestampMixin):
     tenant_code: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
     name: Mapped[str] = mapped_column(String(128), nullable=False)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="ACTIVE")
+    # Optional EAOP Group IAM tenant mapping (populated in hybrid/iam AUTH_MODE)
+    iam_tenant_id: Mapped[UUID | None] = mapped_column(Uuid, unique=True, nullable=True)
     approval_policy: Mapped[dict[str, Any]] = mapped_column(
         JSONType,
         nullable=False,
@@ -32,12 +34,17 @@ class Tenant(Base, TimestampMixin):
 
 class User(Base, TenantScopedMixin):
     __tablename__ = "users"
-    __table_args__ = (UniqueConstraint("tenant_id", "email", name="uq_users_tenant_email"),)
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "email", name="uq_users_tenant_email"),
+        UniqueConstraint("tenant_id", "iam_user_id", name="uq_users_tenant_iam_user"),
+    )
 
     email: Mapped[str] = mapped_column(String(255), nullable=False)
     full_name: Mapped[str] = mapped_column(String(100), nullable=False)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    # Optional EAOP Group IAM user mapping (enables shadow identity projection preserving all 12 FKs)
+    iam_user_id: Mapped[UUID | None] = mapped_column(Uuid, nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
 

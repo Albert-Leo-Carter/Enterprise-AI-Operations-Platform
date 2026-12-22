@@ -18,17 +18,18 @@
 
 ## 2. 集团企业基础能力域（`platform/`）
 
-> 注：以下能力目前已在 `apps/reconcilex/backend/` 内以应用内模块完整运行，作为集团共享独立服务抽离至 `platform/` 属于**未来规划**。
+> 注：Phase 2 已在 `platform/iam/` 以模块化单体落地统一身份认证、三级多租户隔离、组织架构树、RBAC/SoD 与 IAM 不可篡改审计，并沉淀跨应用共享库 `shared/iam_sdk/`；`platform/workflow/` 与 `platform/approval/` 仍属**未来规划**。
 
-| 模块路径 | 模块名称 | 当前状态 | 规划职责（及 ReconcileX 现有参考实现） |
+| 模块路径 | 模块名称 | 当前状态 | 职责与实现位置 |
 | :--- | :--- | :--- | :--- |
-| `platform/auth/` | 统一身份认证 | **未来规划** | 企业 SSO / OIDC / OAuth2 / JWT 颁布与 Redis 共享吊销、Argon2id 密码策略、登录限流（参考 `apps/reconcilex/backend/app/core/security.py`） |
-| `platform/rbac/` | 统一权限管理 | **未来规划** | 角色权限矩阵（RBAC）、ABAC 数据域策略与全局 SoD 冲突检测引擎 |
-| `platform/tenant/` | 统一多租户管理 | **未来规划** | 租户生命周期、租户审批风控策略配置、PostgreSQL RLS 上下文标准中间件 |
-| `platform/organization/` | 组织架构管理 | **未来规划** | 集团-子公司-法人主体-成本中心树形结构与人员隶属关系 |
+| `platform/iam/` | **集团统一身份与权限中心（EAOP IAM）** | **已实现（Phase 2）** | 模块化单体聚合 Auth/RBAC/Tenant/Org/Audit：RS256 JWKS 零停机轮换、Refresh 重放熔断、三级租户单向无感切换、子公司零越权隔离、集团↔子公司人员调动审批流、11 表 PG16 FORCE RLS + 2 个 Append-Only 触发器 |
+| `platform/auth/` | 统一身份认证 | **已整合至 `platform/iam/`** | `domains/auth_service.py` & `domains/signing_service.py` |
+| `platform/rbac/` | 统一权限管理 | **已整合至 `platform/iam/`** | `domains/rbac_service.py` & `shared/iam_sdk/` |
+| `platform/tenant/` | 统一多租户管理 | **已整合至 `platform/iam/`** | `domains/tenant_service.py` & `domains/personnel_change_service.py` |
+| `platform/organization/` | 组织架构管理 | **已整合至 `platform/iam/`** | `domains/org_service.py`（物化路径 `org_path` + 防环移动） |
+| `platform/audit/` | 集团不可篡改审计中心 | **部分实现（IAM 审计） / 规划中（集团汇聚）** | IAM 登录日志与权限变更审计位于 `platform/iam/domains/audit_service.py` |
 | `platform/workflow/` | 通用工作流引擎 | **未来规划** | 长周期业务流程状态机、断点恢复（Checkpoint）与异步任务编排模板 |
 | `platform/approval/` | 集团分级审批中心 | **未来规划** | 跨应用金额分级审批路由、双人异人复核（SoD）、SHA-256 审批快照防篡改 |
-| `platform/audit/` | 集团不可篡改审计中心 | **未来规划** | 统一全链路 Trace ID、数据库 Append-Only 只追加审计存储、操作主体实名解析与合规导出 |
 
 ---
 
@@ -66,6 +67,7 @@
 | `infrastructure/monitoring/` | 监控与可观测 | **未来规划** | Prometheus 抓取配置、Grafana 指标面板与 Celery/Flower 监控模板 |
 | `infrastructure/logging/` | 集中日志 | **未来规划** | 结构化 JSON 日志采集、Trace ID 关联与脱敏管道 |
 | `infrastructure/scripts/` | 运维脚本库 | **未来规划** | 数据库备份恢复、密钥轮换与巡检脚本 |
+| `shared/iam_sdk/` | **集团共享 IAM 验签与鉴权 SDK** | **已实现（Phase 2）** | RS256 JWKS 公钥缓存与轮换验签、Redis 7 共享吊销检测、有效权限解析及 ReconcileX 权限双向兼容映射 |
 | `shared/contracts/` | 跨服务契约 | **未来规划** | OpenAPI 公共规范、异步事件 Envelope 与错误码字典 |
 | `shared/schemas/` | 共享数据模型 | **未来规划** | 统一金额 `MoneyDecimal`、分页 `PaginatedData`、租户上下文模型 |
 | `shared/utils/` | 共享工具库 | **未来规划** | UUIDv7 生成器、银行家舍入工具、MultiFernet 封装与脱敏辅助 |

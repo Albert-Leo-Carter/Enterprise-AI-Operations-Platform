@@ -1,0 +1,95 @@
+name: eaop-iam
+
+services:
+  iam-postgres:
+    image: postgres:16-bookworm
+    container_name: eaop-iam-postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-eaop_iam}
+      POSTGRES_USER: ${POSTGRES_SUPERUSER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?POSTGRES_SUPERUSER_PASSWORD must be set in .env}
+      IAM_OWNER_USER: ${IAM_OWNER_USER:-eaop_iam_owner}
+      IAM_OWNER_PASSWORD: ${IAM_OWNER_PASSWORD:?IAM_OWNER_PASSWORD must be set in .env}
+      IAM_APP_USER: ${IAM_APP_USER:-eaop_iam_app}
+      IAM_APP_PASSWORD: ${IAM_APP_PASSWORD:?IAM_APP_PASSWORD must be set in .env}
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - eaop_iam_pg_data:/var/lib/postgresql/data
+      - ./infra/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_SUPERUSER:-postgres} -d ${POSTGRES_DB:-eaop_iam}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - eaop_iam_net
+    restart: unless-stopped
+
+  iam-redis:
+    image: redis:7-alpine
+    container_name: eaop-iam-redis
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?REDIS_PASSWORD must be set in .env}"]
+    ports:
+      - "127.0.0.1:6380:6379"
+    volumes:
+      - eaop_iam_redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"${REDIS_PASSWORD:?REDIS_PASSWORD must be set in .env}\" redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - eaop_iam_net
+    restart: unless-stopped
+
+  iam-migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: eaop-iam-migrate
+    env_file:
+      - .env
+    environment:
+      MIGRATION_DATABASE_URL: ${MIGRATION_DATABASE_URL:?MIGRATION_DATABASE_URL must be set in .env}
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      iam-postgres:
+        condition: service_healthy
+    networks:
+      - eaop_iam_net
+    restart: "no"
+
+  iam-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: eaop-iam-api
+    env_file:
+      - .env
+    ports:
+      - "127.0.0.1:8090:8090"
+    depends_on:
+      iam-migrate:
+        condition: service_completed_successfully
+      iam-redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health/live', timeout=3)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - eaop_iam_net
+    restart: unless-stopped
+
+networks:
+  eaop_iam_net:
+    name: eaop_iam_net
+    driver: bridge
+
+volumes:
+  eaop_iam_pg_data:
+    name: eaop_iam_pg_data
+  eaop_iam_redis_data:
+    name: eaop_iam_redis_data

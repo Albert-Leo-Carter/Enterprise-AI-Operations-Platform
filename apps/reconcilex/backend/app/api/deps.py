@@ -10,7 +10,9 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.core.exceptions import ReconcileXError, UnauthorizedError
+from app.core.iam_bridge import is_iam_rs256_token, resolve_iam_tenant_context
 from app.core.security import decode_access_token, is_token_revoked, require_permission
 from app.core.tenant import TenantContext, apply_async_rls_context, set_tenant_context
 from app.db.session import get_db_session
@@ -27,7 +29,16 @@ async def get_current_context(
     if not credentials or credentials.scheme.lower() != "bearer":
         raise UnauthorizedError("Missing Bearer authentication token")
 
-    payload = decode_access_token(credentials.credentials)
+    auth_mode = get_settings().AUTH_MODE.strip().lower()
+    raw_token = credentials.credentials
+    if auth_mode == "iam":
+        if not is_iam_rs256_token(raw_token):
+            raise UnauthorizedError("EAOP IAM RS256 access token required in 'iam' auth mode")
+        return await resolve_iam_tenant_context(session=session, raw_token=raw_token, request=request)
+    if auth_mode == "hybrid" and is_iam_rs256_token(raw_token):
+        return await resolve_iam_tenant_context(session=session, raw_token=raw_token, request=request)
+
+    payload = decode_access_token(raw_token)
     jti = payload.get("jti")
     if is_token_revoked(jti):
         raise UnauthorizedError("Access token has been revoked")
