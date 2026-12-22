@@ -2,7 +2,7 @@
 
 **集团级企业 AI 智能运营平台（Monorepo 单仓库多项目架构）**
 
-> **建设状态透明声明**：EAOP 采用分阶段演进式建设。目前 **`apps/reconcilex/`（ReconcileX V1.2.1 跨系统业财智能对账平台）** 为**已完成开发并通过生产级联调与全量回归验收**的首个正式业务子系统；`platform/`、`ai/`、`data/`、`infrastructure/`、`shared/` 及其他业务线目前为集团架构蓝图与占位目录（**未来规划**），将在后续版本中基于 ReconcileX 实战经验稳步抽离与建设。
+> **建设状态透明声明**：EAOP 采用分阶段演进式建设。目前已完成两大核心交付：① **`apps/reconcilex/`（ReconcileX V1.2.1 跨系统业财智能对账平台）**；② **`platform/iam/` + `shared/iam_sdk/`（EAOP Phase 2 集团统一身份认证、三级租户治理、组织架构、RBAC/SoD 与人员变更审批中心）**，均已通过本地与 CentOS 虚拟机 PostgreSQL 16 `FORCE RLS` + Redis 7 实库验收。`platform/workflow`、`platform/approval`、`ai/`、`data/`、`infrastructure/` 及其他扩展业务线仍处于 **未来规划（Planned）**。
 
 ---
 
@@ -53,6 +53,7 @@ flowchart TB
 
 完整架构文档见 [`docs/architecture/`](docs/architecture/)：
 - [总体架构设计](docs/architecture/overall-architecture.md)
+- [集团统一身份与权限中心架构（Phase 2）](docs/architecture/iam-architecture.md)
 - [系统模块划分](docs/architecture/system-modules.md)
 - [统一 AI 平台架构](docs/architecture/ai-platform-architecture.md)
 - [统一数据平台架构](docs/architecture/data-platform-architecture.md)
@@ -65,9 +66,10 @@ flowchart TB
 
 | 目录 | 定位 | 当前状态 |
 | :--- | :--- | :--- |
-| [`apps/reconcilex/`](apps/reconcilex/) | **ReconcileX 跨系统业财智能对账与异常处理平台（V1.2.1）** | **已实现** |
-| `docs/architecture/` & `.github/workflows/` | 集团架构文档体系、研发规范与 CI 流水线 | **正在建设** |
-| `platform/` | 统一身份认证、RBAC、多租户、组织、工作流、审批中心、审计中心 | **未来规划** |
+| [`apps/reconcilex/`](apps/reconcilex/) | **ReconcileX 跨系统业财智能对账与异常处理平台（V1.2.1 + 双轨 IAM 接入）** | **已实现** |
+| [`platform/iam/`](platform/iam/) & [`shared/iam_sdk/`](shared/iam_sdk/) | **集团统一身份认证、三级租户（集团总部↔子公司）、组织树、RBAC/SoD 与安全审计中心** | **已实现（Phase 2）** |
+| `docs/architecture/` & `.github/workflows/` | 集团架构文档体系、研发规范与双轨 CI 流水线（`ci-reconcilex` + `ci-iam`） | **正在建设** |
+| `platform/workflow/` & `platform/approval/` | 通用工作流引擎与集团跨应用分级审批中心 | **未来规划** |
 | `ai/` | Agent 引擎、多 Agent 编排、模型网关、知识库、记忆架构、RAG 引擎 | **未来规划** |
 | `data/` | 数据接入与交换、数据治理、数据质量、数据血缘、元数据管理 | **未来规划** |
 | `infrastructure/` | 集团统一 Docker、Nginx、监控观测、集中日志与运维脚本 | **未来规划** |
@@ -178,7 +180,7 @@ npm run build
 
 ## 8. 集团演进路线图（Roadmap）
 
-- **Phase 1（已完成）**：完成 ReconcileX V1.0 → V1.2.1 全栈交付（确定性对账、跨期滚存、聚类批量处置、自动化连接器、ZSTD 冷归档与运维观测），完成 EAOP 集团 Monorepo 仓库初始化与架构蓝图建设。
-- **Phase 2（规划中）**：从 ReconcileX 抽离集团统一底座（`platform/auth`、`platform/rbac`、`platform/approval`、`platform/audit`）与 `shared/` 共享契约库；接入集团集中监控（Prometheus + Grafana + Alertmanager）。
-- **Phase 3（规划中）**：建设 `ai/model-gateway`（多模型统一接入、限流与成本审计）与 `ai/rag-engine` + `ai/knowledge-base`（财务制度与历史异常案例知识检索）；扩展 `data/integration` 集团连接器总线。
+- **Phase 1（已完成）**：完成 ReconcileX V1.0 → V1.2.1 全栈交付（确定性对账、跨期滚存、聚类批量处置、自动化连接器、ZSTD 冷归档与运维观测），完成 EAOP 集团 Monorepo 仓库初始化与工程质量审计。
+- **Phase 2（已完成）**：在 `platform/iam/` 落地集团统一身份认证与权限中心（模块化单体：RS256 JWKS 轮换、Refresh 重放熔断、三级租户单向无感切换、子公司零越权隔离、集团↔子公司人员调动审批流、11 表 PG16 `FORCE RLS` + 2 个 Append-Only 触发器），沉淀 `shared/iam_sdk/` 并完成 ReconcileX `AUTH_MODE=hybrid` 无损双轨接入验证。
+- **Phase 3（规划中）**：建设 `platform/approval` 与 `platform/workflow` 集团审批工作流底座、接入集团集中监控（Prometheus + Grafana + Alertmanager）、建设 `ai/model-gateway` 与 `ai/rag-engine` 企业知识库。
 - **Phase 4（规划中）**：基于 EAOP 共享底座孵化第二、第三业务子系统（供应链智能、金融风控、工业智能与企业资产管理），并按需通过 `AnalyticsRepository` 抽象接入 ClickHouse 千万级分析能力。

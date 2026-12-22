@@ -63,6 +63,15 @@ class Settings(BaseSettings):
     METRICS_AUTH_TOKEN: str = ""
     PROMETHEUS_MULTIPROC_DIR: str = ""
 
+    # EAOP Phase 2 Unified IAM Integration (defaults strictly to 'local' for 100% backward compatibility)
+    # local: existing local HS256 auth | hybrid: accept both HS256 & EAOP IAM RS256 | iam: require EAOP IAM RS256
+    AUTH_MODE: str = "local"
+    EAOP_IAM_BASE_URL: str = ""
+    EAOP_IAM_ISSUER: str = "https://iam.eaop.internal"
+    EAOP_IAM_APP_CODE: str = "reconcilex"
+    EAOP_IAM_INTERNAL_SERVICE_KEY: str = ""
+    EAOP_IAM_REDIS_URL: str = ""
+
     @property
     def storage_path(self) -> Path:
         path = Path(self.STORAGE_ROOT).resolve()

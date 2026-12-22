@@ -23,8 +23,8 @@ def test_alembic_0004_upgrade_downgrade_roundtrip_and_orm_parity(monkeypatch):
         cfg = Config(str(backend_dir / "alembic.ini"))
         cfg.set_main_option("script_location", str(backend_dir / "alembic"))
 
-        # Upgrade 0001 -> 0004 (head)
-        command.upgrade(cfg, "head")
+        # Upgrade 0001 -> 0004
+        command.upgrade(cfg, "0004_v121_ops_idx_archive")
         eng = create_engine(sync_url, future=True)
         insp = inspect(eng)
         tables_after_up = set(insp.get_table_names()) - {"alembic_version"}
@@ -76,8 +76,8 @@ def test_alembic_0004_upgrade_downgrade_roundtrip_and_orm_parity(monkeypatch):
         }
         eng2.dispose()
 
-        # Re-upgrade to head (0004)
-        command.upgrade(cfg, "head")
+        # Re-upgrade back to 0004
+        command.upgrade(cfg, "0004_v121_ops_idx_archive")
         eng3 = create_engine(sync_url, future=True)
         with eng3.connect() as conn:
             ver = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
