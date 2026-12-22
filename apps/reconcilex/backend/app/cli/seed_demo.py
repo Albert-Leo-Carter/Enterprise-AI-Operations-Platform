@@ -1,19 +1,24 @@
-"""Idempotent demo seed script populating ReconcileX V1.0 with sample 3-way commerce data.
+"""Idempotent demo seed script populating ReconcileX with sample 3-way commerce data.
 
-Creates tenant `demo_shop` with 4 role accounts (password: DemoPass123!):
+Strictly restricted to `APP_ENV in ("development", "testing")` to prevent accidental
+demo-account provisioning in staging or production environments.
+
+Creates tenant `demo_shop` with 4 role accounts (password from DEMO_SEED_PASSWORD,
+defaulting to a local dev-only password):
 - admin@demo.com      (TENANT_ADMIN)
 - operator@demo.com   (RECON_OPERATOR)
 - approver@demo.com   (FINANCE_APPROVER)
 - director@demo.com   (SENIOR_APPROVER)
 
-Imports E:\\ReconcileX\\samples\\*.csv, configures ORDER_PAYMENT / PAYMENT_ERP / THREE_WAY rules,
-and executes an initial reconciliation job so the UI opens with live data.
+Imports apps/reconcilex/samples/*.csv, configures ORDER_PAYMENT / PAYMENT_ERP / THREE_WAY rules,
+and executes an initial reconciliation job so the local dev UI opens with live data.
 """
 
 from __future__ import annotations
 
 import asyncio
 from datetime import date
+import os
 from pathlib import Path
 from uuid import uuid4
 
@@ -33,11 +38,16 @@ from app.services import auth_service, data_source_service, import_service, reco
 
 SAMPLES_DIR = Path(__file__).resolve().parents[3] / "samples"
 DEMO_TENANT_CODE = "demo_shop"
-DEMO_PASSWORD = "DemoPass123!"
+DEMO_PASSWORD = os.getenv("DEMO_SEED_PASSWORD", "DemoPass123!")
 
 
 async def seed_demo() -> None:
     settings = get_settings()
+    if settings.APP_ENV.lower() not in ("development", "testing"):
+        raise RuntimeError(
+            f"seed_demo is strictly forbidden outside development/testing (APP_ENV={settings.APP_ENV!r}). "
+            "Use `python -m app.cli.init_tenant` to provision production tenants safely."
+        )
     if settings.DATABASE_URL.startswith("sqlite"):
         async with async_engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)

@@ -1,6 +1,6 @@
-# ReconcileX
+# ReconcileX（EAOP 首个正式业务子系统 · V1.2.1）
 
-AI 驱动的跨系统数据对账与异常处理平台（电商订单系统 OMS ↔ 支付系统 Payment ↔ ERP 系统）。
+AI 驱动的跨系统数据对账与异常处理平台（电商订单系统 OMS ↔ 支付系统 Payment ↔ ERP 系统），位于 EAOP 集团 Monorepo 的 `apps/reconcilex/` 目录，保持完全独立运行与容器化部署能力。
 
 ## 核心架构铁律
 

@@ -39,7 +39,7 @@ services:
     env_file:
       - .env
     environment:
-      MIGRATION_DATABASE_URL: ${MIGRATION_DATABASE_URL:-postgresql+psycopg://reconcilex_owner:reconcilex_owner_pwd@postgres:5432/reconcilex}
+      MIGRATION_DATABASE_URL: ${MIGRATION_DATABASE_URL:?MIGRATION_DATABASE_URL must be set in .env}
     command: ["alembic", "upgrade", "head"]
     depends_on:
       postgres:
@@ -198,11 +198,11 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-reconcilex}
       POSTGRES_USER: ${POSTGRES_SUPERUSER:-postgres}
-      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:-postgres_admin_pwd}
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?POSTGRES_SUPERUSER_PASSWORD must be set in .env}
       RECONCILEX_OWNER_USER: ${RECONCILEX_OWNER_USER:-reconcilex_owner}
-      RECONCILEX_OWNER_PASSWORD: ${RECONCILEX_OWNER_PASSWORD:-reconcilex_owner_pwd}
+      RECONCILEX_OWNER_PASSWORD: ${RECONCILEX_OWNER_PASSWORD:?RECONCILEX_OWNER_PASSWORD must be set in .env}
       RECONCILEX_APP_USER: ${POSTGRES_USER:-reconcilex_app}
-      RECONCILEX_APP_PASSWORD: ${POSTGRES_PASSWORD:-reconcilex_strong_pwd}
+      RECONCILEX_APP_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
     ports:
       - "127.0.0.1:5432:5432"
     volumes:
@@ -220,13 +220,13 @@ services:
   redis:
     image: redis:7-alpine
     container_name: reconcilex-redis
-    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:-reconcilex_redis_pwd}"]
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?REDIS_PASSWORD must be set in .env}"]
     ports:
       - "127.0.0.1:6379:6379"
     volumes:
       - redis_data:/data
     healthcheck:
-      test: ["CMD-SHELL", "redis-cli -a ${REDIS_PASSWORD:-reconcilex_redis_pwd} ping | grep -q PONG"]
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"${REDIS_PASSWORD:?REDIS_PASSWORD must be set in .env}\" redis-cli ping | grep -q PONG"]
       interval: 10s
       timeout: 5s
       retries: 10

@@ -249,3 +249,14 @@ async def test_v121_audit_alignment_backend_enhancements(client: AsyncClient):
     sys_logs = [lg for lg in logs if lg["actor_type"] == "SYSTEM" and lg["actor_id"] == "duckdb-reconciler"]
     assert len(sys_logs) > 0
     assert sys_logs[0]["actor_display_name"] == "DuckDB 对账引擎"
+
+
+async def test_seed_demo_blocked_outside_development(monkeypatch):
+    """P1 security guard: seed_demo must refuse to run in staging/production."""
+    import pytest
+    from app.cli import seed_demo as seed_mod
+    from app.core.config import Settings
+
+    monkeypatch.setattr(seed_mod, "get_settings", lambda: Settings(APP_ENV="production"))
+    with pytest.raises(RuntimeError, match="strictly forbidden outside development/testing"):
+        await seed_mod.seed_demo()

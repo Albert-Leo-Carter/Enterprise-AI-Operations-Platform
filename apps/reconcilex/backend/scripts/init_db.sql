@@ -1,14 +1,16 @@
--- Provision least-privilege PostgreSQL roles aligned with ReconcileX H3 security model:
+-- Manual reference SQL template for least-privilege PostgreSQL roles (ReconcileX H3 security model).
+-- NOTE: Docker Compose uses the canonical env-driven script `infra/vm-infra/init/01_init_roles.sh`.
+-- If executing manually on an external PostgreSQL 16 instance, replace <REPLACE_WITH_STRONG_*> before running.
 -- 1. reconcilex_owner: schema migration owner only (NO SUPERUSER / NO BYPASSRLS).
 -- 2. reconcilex_app: runtime API & Celery worker role (NO DDL, NO SUPERUSER, NO BYPASSRLS,
 --    append-only tables have UPDATE/DELETE revoked in Alembic 0001).
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'reconcilex_owner') THEN
-        CREATE ROLE reconcilex_owner LOGIN PASSWORD 'reconcilex_owner_pwd' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+        CREATE ROLE reconcilex_owner LOGIN PASSWORD '<REPLACE_WITH_STRONG_OWNER_PASSWORD>' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
     END IF;
     IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'reconcilex_app') THEN
-        CREATE ROLE reconcilex_app LOGIN PASSWORD 'reconcilex_strong_pwd' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+        CREATE ROLE reconcilex_app LOGIN PASSWORD '<REPLACE_WITH_STRONG_APP_PASSWORD>' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
     END IF;
 END
 $$;
