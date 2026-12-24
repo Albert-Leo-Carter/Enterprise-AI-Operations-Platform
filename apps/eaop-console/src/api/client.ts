@@ -6,6 +6,7 @@ const STORAGE_REFRESH = 'eaop_console_refresh_token'
 
 export const IAM_API_BASE = import.meta.env.VITE_IAM_API_BASE || '/iam-api'
 export const AI_API_BASE = import.meta.env.VITE_AI_API_BASE || '/ai-api'
+export const AGENT_API_BASE = import.meta.env.VITE_AGENT_API_BASE || '/agent-api'
 
 function createTraceId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -54,6 +55,15 @@ export const iamHttpClient = axios.create({
 export const aiGatewayClient = axios.create({
   baseURL: AI_API_BASE,
   timeout: 30000,
+  headers: {
+    'Content-Type': 'application/json',
+    'X-EAOP-App-Id': 'eaop_console',
+  },
+})
+
+export const agentEngineClient = axios.create({
+  baseURL: AGENT_API_BASE,
+  timeout: 60000,
   headers: {
     'Content-Type': 'application/json',
     'X-EAOP-App-Id': 'eaop_console',
@@ -153,6 +163,7 @@ function attachGatewayInterceptors(client: typeof iamHttpClient): void {
 
 attachGatewayInterceptors(iamHttpClient)
 attachGatewayInterceptors(aiGatewayClient)
+attachGatewayInterceptors(agentEngineClient)
 
 export interface ParsedApiError {
   status: number | null
