@@ -66,15 +66,18 @@
         <div class="chart-head">
           <div>
             <h3 class="chart-title">AI 模型调用与 Token 消耗趋势</h3>
-            <span class="chart-meta">统计窗口：{{ timeWindowLabel }} · 契约：/ai-api/api/v1/ai/observability/trends</span>
+            <span class="chart-meta">统计窗口：{{ timeWindowLabel }} · 来源：GET /ai-api/api/v1/ai/analytics/usage-cost</span>
           </div>
-          <ContractBadge kind="NOT_CONNECTED" text="待 M3/M7 接入" />
+          <ContractBadge
+            :kind="hasAiTrend ? 'LIVE_SYSTEM' : 'NOT_CONNECTED'"
+            :text="hasAiTrend ? 'Model Gateway 实测' : '待 M3 网关连接或暂无流水'"
+          />
         </div>
         <EChartBox
-          :option="null"
-          :empty="true"
-          empty-title="Model Gateway 计量接口待 M3/M7 接入"
-          empty-description="严禁使用随机或演示曲线冒充真实模型调用量与 Token 消耗；M3/M7 后端上线后自动呈现双轴时序图。"
+          :option="aiTokenTrendOption"
+          :empty="!hasAiTrend"
+          empty-title="Model Gateway 暂无趋势流水或未连接"
+          empty-description="严禁使用随机或演示曲线冒充真实模型调用量；接入 Model Gateway 并产生推理调用后自动呈现真实双轴时序图。"
           height="220px"
         />
       </GlassCard>
@@ -108,6 +111,7 @@ import StatusPulse from '@/components/StatusPulse.vue'
 import EChartBox from '@/components/EChartBox.vue'
 import { BUSINESS_APPLICATIONS_CATALOG } from '@/api/contracts'
 import type { SubsidiaryOverviewItem } from '@/types/iam'
+import type { GatewayUsageCostAnalytics } from '@/types/aiGateway'
 
 export interface LoginTelemetryBreakdown {
   success: number
@@ -121,11 +125,52 @@ const props = defineProps<{
   timeWindowLabel: string
   subsidiaries: SubsidiaryOverviewItem[]
   loginTelemetry: LoginTelemetryBreakdown | null
+  aiAnalytics?: GatewayUsageCostAnalytics | null
 }>()
 
 const applications = BUSINESS_APPLICATIONS_CATALOG
 
 const hasLoginStats = computed(() => props.loginTelemetry !== null)
+const hasAiTrend = computed(() => (props.aiAnalytics?.daily_token_trend.length ?? 0) > 0)
+
+const aiTokenTrendOption = computed<EChartsOption | null>(() => {
+  const points = props.aiAnalytics?.daily_token_trend ?? []
+  if (points.length === 0) return null
+  return {
+    tooltip: { trigger: 'axis' },
+    legend: { bottom: 0, textStyle: { color: '#94a3b8', fontSize: 11 } },
+    grid: { left: 42, right: 36, top: 14, bottom: 32 },
+    xAxis: { type: 'category', data: points.map((p) => p.date) },
+    yAxis: [
+      { type: 'value', name: 'Tokens', splitLine: { lineStyle: { color: 'rgba(148,163,184,0.12)' } } },
+      { type: 'value', name: 'Calls', splitLine: { show: false } },
+    ],
+    series: [
+      {
+        name: '输入 Token',
+        type: 'bar',
+        stack: 'tok',
+        itemStyle: { color: '#38bdf8' },
+        data: points.map((p) => p.input_tokens),
+      },
+      {
+        name: '输出 Token',
+        type: 'bar',
+        stack: 'tok',
+        itemStyle: { color: '#8b5cf6' },
+        data: points.map((p) => p.output_tokens),
+      },
+      {
+        name: '调用量',
+        type: 'line',
+        yAxisIndex: 1,
+        smooth: true,
+        itemStyle: { color: '#22d3ee' },
+        data: points.map((p) => p.calls),
+      },
+    ],
+  }
+})
 
 const orgDistributionOption = computed<EChartsOption | null>(() => {
   if (props.subsidiaries.length === 0) return null

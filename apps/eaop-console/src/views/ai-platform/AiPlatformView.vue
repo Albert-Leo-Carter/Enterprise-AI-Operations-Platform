@@ -4,81 +4,163 @@
       <div>
         <h1 class="eaop-page-title">
           AI 智能平台 · 统一大模型网关
-          <ContractBadge kind="NOT_CONNECTED" text="M3 后端待交付 · 契约已就绪" />
+          <StatusPulse
+            v-if="gatewayOnline"
+            tone="live"
+            label="Model Gateway 在线"
+          />
+          <ContractBadge
+            v-else
+            kind="NOT_CONNECTED"
+            text="Model Gateway 未连接 · 请启动 /ai-api"
+          />
         </h1>
         <p class="eaop-page-subtitle">
-          对接第二层 <code>ai/model-gateway/</code> · 统一管理多厂商模型、MultiFernet 加密密钥、Redis 滑动窗口限流、熔断降级与 Decimal(18,6) 成本计量。
+          第二层 <code>ai/model-gateway/</code> · 多厂商协议适配、MultiFernet 密钥保险库、8 种智能路由与熔断降级、Redis 滑动窗口限流与 Decimal(18,6) 多币种核算。
         </p>
       </div>
-      <el-button size="small" disabled>注册供应商（M3 开放）</el-button>
+      <div class="header-actions">
+        <el-tag v-if="auth.isSupervisory" size="small" type="warning" effect="plain">
+          总部监管只读模式
+        </el-tag>
+        <el-button size="small" type="primary" plain :loading="loading" @click="loadAll">
+          刷新网关数据
+        </el-button>
+      </div>
     </div>
 
+    <el-alert
+      v-if="!gatewayOnline && !loading"
+      title="统一模型网关 (/ai-api) 当前暂不可达"
+      type="warning"
+      show-icon
+      :closable="false"
+      description="当前环境未检测到运行中的 EAOP Model Gateway 实例；为严守零虚构数据红线，所有指标与表格保持真实空态。启动 ai/model-gateway 并配置 /ai-api 代理后点击「刷新网关数据」即可实时接管。"
+    />
+
+    <el-alert
+      v-else-if="loadError"
+      :title="loadError"
+      type="error"
+      show-icon
+      :closable="false"
+    />
+
+    <!-- Live Model Gateway KPI Strip -->
     <div class="telemetry-strip">
-      <KpiMetricCard label="已注册供应商" :value="null" subtitle="OpenAI / Qwen / DeepSeek / Gemini / Claude / vLLM / Ollama" icon="Connection" accent="ai" source-kind="NOT_CONNECTED" source-label="待 M3" />
-      <KpiMetricCard label="活跃模型数量" :value="null" subtitle="CHAT / EMBEDDING / RERANK" icon="Cpu" accent="primary" source-kind="NOT_CONNECTED" source-label="待 M3" />
-      <KpiMetricCard label="今日模型调用量" :value="null" subtitle="实时计量窗口（24h）" icon="Odometer" accent="cyan" source-kind="NOT_CONNECTED" source-label="待 M3" />
-      <KpiMetricCard label="Token 消耗 / 成本" :value="null" subtitle="精确 Decimal(18,6) 核算" icon="Coin" accent="ai" source-kind="NOT_CONNECTED" source-label="待 M3" />
-      <KpiMetricCard label="平均响应延迟" :value="null" subtitle="P50 / P95 网关耗时" icon="Timer" accent="success" source-kind="NOT_CONNECTED" source-label="待 M3" />
+      <KpiMetricCard
+        label="模型供应商"
+        :value="gatewayOnline ? providers.length : null"
+        unit="家"
+        subtitle="OpenAI / Qwen / DeepSeek / Gemini / Claude / vLLM / Ollama"
+        icon="Connection"
+        accent="ai"
+        :source-kind="gatewayOnline ? 'LIVE_SYSTEM' : 'NOT_CONNECTED'"
+        :source-label="gatewayOnline ? 'Model Gateway' : '未连接'"
+      />
+      <KpiMetricCard
+        label="已注册活跃模型"
+        :value="gatewayOnline ? activeModelsCount : null"
+        :unit="gatewayOnline ? `/ ${models.length}` : ''"
+        subtitle="CHAT / EMBEDDING / RERANK"
+        icon="Cpu"
+        accent="primary"
+        :source-kind="gatewayOnline ? 'LIVE_SYSTEM' : 'NOT_CONNECTED'"
+        :source-label="gatewayOnline ? 'Model Gateway' : '未连接'"
+      />
+      <KpiMetricCard
+        :label="`模型调用量（近 ${analyticsDays} 天）`"
+        :value="gatewayOnline && analytics ? analytics.summary.total_calls : null"
+        unit="次"
+        :subtitle="gatewayOnline && analytics ? `失败率 ${analytics.summary.failure_rate_pct}% · 降级 ${analytics.summary.fallback_calls} 次` : '实时调用统计'"
+        icon="Odometer"
+        accent="cyan"
+        :source-kind="gatewayOnline ? 'LIVE_SYSTEM' : 'NOT_CONNECTED'"
+        :source-label="gatewayOnline ? '实测统计' : '未连接'"
+      />
+      <KpiMetricCard
+        :label="`Token 消耗（近 ${analyticsDays} 天）`"
+        :value="gatewayOnline && analytics ? analytics.summary.total_tokens : null"
+        :subtitle="gatewayOnline ? multiCurrencyCostSummary : 'Decimal(18,6) 按币种分列'"
+        icon="Coin"
+        accent="ai"
+        :source-kind="gatewayOnline ? 'LIVE_SYSTEM' : 'NOT_CONNECTED'"
+        :source-label="gatewayOnline ? '多币种核算' : '未连接'"
+      />
+      <KpiMetricCard
+        label="平均网关响应延迟"
+        :value="gatewayOnline && analytics ? analytics.summary.avg_latency_ms : null"
+        unit="ms"
+        :subtitle="gatewayOnline ? `路由策略 ${policies.length} 条 · 配额 ${quotas.length} 项` : '实时平均耗时'"
+        icon="Timer"
+        accent="success"
+        :source-kind="gatewayOnline ? 'LIVE_SYSTEM' : 'NOT_CONNECTED'"
+        :source-label="gatewayOnline ? '实时观测' : '未连接'"
+      />
     </div>
 
     <GlassCard variant="ai">
       <el-tabs v-model="activeTab">
-        <el-tab-pane label="多厂商协议适配器矩阵" name="adapters">
-          <div class="adapter-grid">
-            <div v-for="item in providerAdapters" :key="item.code" class="adapter-tile">
-              <div class="adapter-top">
-                <strong class="adapter-name">{{ item.name }}</strong>
-                <code class="eaop-code-pill">{{ item.code }}</code>
-              </div>
-              <div class="adapter-proto">{{ item.protocol }}</div>
-              <div class="adapter-foot">
-                <span class="adapter-note">{{ item.capabilities }}</span>
-                <el-tag size="small" type="info" effect="plain">M3 适配规划</el-tag>
-              </div>
-            </div>
-          </div>
+        <el-tab-pane label="1. 供应商管理" name="providers">
+          <ProvidersPanel :providers="providers" :can-manage="canManage" @refresh="loadAll" />
         </el-tab-pane>
 
-        <el-tab-pane label="模型注册表与健康状态" name="models">
-          <el-table :data="models" border empty-text="Model Gateway (M3) 后端尚未接入；严禁注入假模型调用或虚拟成本数据">
-            <el-table-column prop="model_code" label="模型编码" min-width="180" />
-            <el-table-column prop="model_type" label="类型" width="110" />
-            <el-table-column prop="health_status" label="健康状态" width="120" />
-            <el-table-column prop="today_calls" label="调用量" width="110" />
-            <el-table-column prop="today_tokens" label="Token 消耗" width="120" />
-            <el-table-column prop="today_cost_usd" label="调用成本 (USD)" width="140" />
-            <el-table-column prop="avg_latency_ms" label="平均延迟 (ms)" width="130" />
-          </el-table>
+        <el-tab-pane label="2. 模型注册中心" name="models">
+          <ModelsRegistryPanel
+            :models="models"
+            :providers="providers"
+            :can-manage="canManage"
+            @refresh="loadAll"
+          />
         </el-tab-pane>
 
-        <el-tab-pane label="路由、限流与降级策略" name="routing">
-          <div class="routing-spec-grid">
-            <div class="spec-panel">
-              <h4>智能路由策略支持</h4>
-              <ul>
-                <li><code>PRIORITY_FALLBACK</code>：主模型连续失败触发熔断后自动切向备用供应商</li>
-                <li><code>WEIGHTED</code>：按权重灰度分流多厂商算力</li>
-                <li><code>LOWEST_COST</code>：按 <code>input_cost_per_1m</code> 与 <code>output_cost_per_1m</code> 选优</li>
-                <li><code>LOWEST_LATENCY</code>：优先调度当前探活延迟最低的可用节点</li>
-              </ul>
-            </div>
-            <div class="spec-panel">
-              <h4>强制安全与合规防线</h4>
-              <ul>
-                <li>API Key 经独立 <code>MultiFernet</code> 加密落盘，接口仅返回掩码尾号</li>
-                <li>Redis 7 DB 1 滑动窗口执行租户级 RPM / TPM 限流与日成本熔断</li>
-                <li>严禁在日志、错误堆栈或前端控制台中输出明文密钥</li>
-                <li>所有推理调用写入 PG16 Append-Only <code>ai_model_call_logs</code></li>
-              </ul>
-            </div>
-          </div>
+        <el-tab-pane label="3. 模型路由策略" name="routing">
+          <RoutingPoliciesPanel
+            :policies="policies"
+            :models="models"
+            :can-manage="canManage"
+            @refresh="loadAll"
+          />
         </el-tab-pane>
 
-        <el-tab-pane label="标准接口契约" name="contracts">
-          <ApiContractTable
-            title="Model Gateway API 契约清单（M3）"
-            description="前端 TypeScript Schema 已严格定义于 src/types/console.ts；待 M3 后端交付后直接启用实机联调。"
-            :contracts="contracts"
+        <el-tab-pane label="4. API Key 保险库" name="keys">
+          <ApiKeysPanel
+            :api-keys="apiKeys"
+            :key-audits="keyAudits"
+            :providers="providers"
+            :can-manage="canManage"
+            @refresh="loadAll"
+          />
+        </el-tab-pane>
+
+        <el-tab-pane label="5/6. Token 与多币种成本" name="analytics" lazy>
+          <AnalyticsCostPanel
+            v-if="activeTab === 'analytics'"
+            :analytics="analytics"
+            :days="analyticsDays"
+            @update:days="handleDaysChange"
+            @refresh="loadAnalyticsOnly"
+          />
+        </el-tab-pane>
+
+        <el-tab-pane label="7. 模型健康监控" name="health">
+          <HealthMonitorPanel :snapshot="healthSnapshot" @refresh="loadHealthOnly" />
+        </el-tab-pane>
+
+        <el-tab-pane label="8. 调用日志" name="logs">
+          <CallLogsPanel :logs-page="callLogs" @query="loadCallLogs" />
+        </el-tab-pane>
+
+        <el-tab-pane label="9. 租户配额管理" name="quotas">
+          <QuotasPanel :quotas="quotas" :can-manage="canManage" @refresh="loadAll" />
+        </el-tab-pane>
+
+        <el-tab-pane label="在线推理 / SSE 调测" name="playground">
+          <InvokePlaygroundPanel
+            :models="models"
+            :policies="policies"
+            :can-invoke="canInvoke"
+            @invoked="handlePostInvoke"
           />
         </el-tab-pane>
       </el-tabs>
@@ -87,27 +169,225 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import GlassCard from '@/components/GlassCard.vue'
 import ContractBadge from '@/components/ContractBadge.vue'
 import KpiMetricCard from '@/components/KpiMetricCard.vue'
-import ApiContractTable from '@/components/ApiContractTable.vue'
-import { MODEL_GATEWAY_CONTRACTS } from '@/api/contracts'
-import type { RegisteredModelContract } from '@/types/console'
+import StatusPulse from '@/components/StatusPulse.vue'
+import ProvidersPanel from './components/ProvidersPanel.vue'
+import ModelsRegistryPanel from './components/ModelsRegistryPanel.vue'
+import RoutingPoliciesPanel from './components/RoutingPoliciesPanel.vue'
+import ApiKeysPanel from './components/ApiKeysPanel.vue'
+import AnalyticsCostPanel from './components/AnalyticsCostPanel.vue'
+import HealthMonitorPanel from './components/HealthMonitorPanel.vue'
+import CallLogsPanel from './components/CallLogsPanel.vue'
+import QuotasPanel from './components/QuotasPanel.vue'
+import InvokePlaygroundPanel from './components/InvokePlaygroundPanel.vue'
+import {
+  checkAiGatewayHealthApi,
+  getHealthMonitorApi,
+  getUsageCostAnalyticsApi,
+  listApiKeysApi,
+  listCallLogsApi,
+  listKeyAccessAuditsApi,
+  listModelsApi,
+  listProvidersApi,
+  listQuotasApi,
+  listRoutingPoliciesApi,
+} from '@/api/aiGateway'
+import { extractErrorMessage } from '@/api/client'
+import { useAuthStore } from '@/stores/auth'
+import { useConsoleStore } from '@/stores/console'
+import type {
+  GatewayApiKey,
+  GatewayCallLogsPage,
+  GatewayHealthMonitorSnapshot,
+  GatewayKeyAccessAudit,
+  GatewayModel,
+  GatewayProvider,
+  GatewayQuota,
+  GatewayRoutingPolicy,
+  GatewayUsageCostAnalytics,
+} from '@/types/aiGateway'
 
-const activeTab = ref('adapters')
-const contracts = MODEL_GATEWAY_CONTRACTS
-const models = ref<RegisteredModelContract[]>([])
+const auth = useAuthStore()
+const ui = useConsoleStore()
 
-const providerAdapters = [
-  { code: 'openai_compatible', name: 'OpenAI 兼容网关', protocol: 'POST /v1/chat/completions', capabilities: 'Chat · Tools · Embeddings' },
-  { code: 'qwen', name: '通义千问 Qwen', protocol: 'DashScope OpenAI 兼容协议', capabilities: '中文长文本 · 函数调用' },
-  { code: 'deepseek', name: 'DeepSeek', protocol: 'DeepSeek Chat / Reasoner', capabilities: '推理链提取 · 高性价比' },
-  { code: 'gemini', name: 'Google Gemini', protocol: 'Native generateContent API', capabilities: '多模态 · 超长上下文' },
-  { code: 'claude', name: 'Anthropic Claude', protocol: 'Native /v1/messages', capabilities: '代码与复杂推理 · tool_use' },
-  { code: 'vllm', name: '私有化 vLLM 集群', protocol: 'OpenAI 兼容内网白名单', capabilities: '集团专有算力 · 数据不出域' },
-  { code: 'ollama', name: 'Ollama 轻量本地服务', protocol: 'POST /api/chat & /embeddings', capabilities: '离线验证与轻量边缘推理' },
-] as const
+const activeTab = ref('providers')
+const loading = ref(false)
+const gatewayOnline = ref(false)
+const loadError = ref('')
+const analyticsDays = ref(30)
+
+const providers = ref<GatewayProvider[]>([])
+const models = ref<GatewayModel[]>([])
+const policies = ref<GatewayRoutingPolicy[]>([])
+const apiKeys = ref<GatewayApiKey[]>([])
+const keyAudits = ref<GatewayKeyAccessAudit[]>([])
+const quotas = ref<GatewayQuota[]>([])
+const analytics = ref<GatewayUsageCostAnalytics | null>(null)
+const healthSnapshot = ref<GatewayHealthMonitorSnapshot | null>(null)
+const callLogs = ref<GatewayCallLogsPage>({ items: [], total: 0, page: 1, page_size: 20 })
+
+// UI-level permission hint mirroring backend `ai/model-gateway/app/core/iam_auth.py` (backend ALWAYS enforces final check)
+const canManage = computed(() => {
+  if (auth.isSupervisory) return false
+  if (auth.hasPermission('ai:model:manage')) return true
+  const roles = auth.profile?.roles ?? []
+  return roles.some((r) => ['PLATFORM_SUPER_ADMIN', 'GROUP_ADMIN', 'TENANT_ADMIN'].includes(r))
+})
+
+const canInvoke = computed(() => {
+  if (auth.isSupervisory) return false
+  if (auth.hasPermission('ai:model:invoke')) return true
+  const roles = auth.profile?.roles ?? []
+  if (roles.some((r) => ['PLATFORM_SECURITY_AUDITOR', 'GROUP_AUDITOR', 'AUDITOR'].includes(r))) return false
+  return roles.length > 0
+})
+
+const activeModelsCount = computed(() => models.value.filter((m) => m.status === 'ACTIVE').length)
+
+const multiCurrencyCostSummary = computed(() => {
+  const entries = Object.entries(analytics.value?.summary.costs_by_currency ?? {})
+  if (entries.length === 0) return '暂无计费成本（严格按币种分列）'
+  return entries.map(([curr, amt]) => `${amt} ${curr}`).join(' · ')
+})
+
+async function loadAnalyticsOnly(): Promise<void> {
+  if (!gatewayOnline.value) return
+  try {
+    analytics.value = await getUsageCostAnalyticsApi(analyticsDays.value)
+  } catch (err) {
+    loadError.value = extractErrorMessage(err, '加载 Token 与成本统计失败')
+  }
+}
+
+async function loadHealthOnly(): Promise<void> {
+  if (!gatewayOnline.value) return
+  try {
+    healthSnapshot.value = await getHealthMonitorApi()
+  } catch (err) {
+    loadError.value = extractErrorMessage(err, '加载模型健康监控失败')
+  }
+}
+
+async function loadCallLogs(params: { status?: string; page: number }): Promise<void> {
+  if (!gatewayOnline.value) return
+  try {
+    callLogs.value = await listCallLogsApi({
+      status: params.status,
+      page: params.page,
+      page_size: 20,
+    })
+  } catch (err) {
+    loadError.value = extractErrorMessage(err, '加载调用日志失败')
+  }
+}
+
+async function handleDaysChange(nextDays: number): Promise<void> {
+  analyticsDays.value = nextDays
+  await loadAnalyticsOnly()
+}
+
+async function handlePostInvoke(): Promise<void> {
+  await Promise.allSettled([
+    loadAnalyticsOnly(),
+    loadHealthOnly(),
+    loadCallLogs({ page: 1 }),
+    listKeyAccessAuditsApi(50).then((rows) => {
+      keyAudits.value = rows
+    }),
+  ])
+}
+
+async function loadAll(): Promise<void> {
+  loading.value = true
+  loadError.value = ''
+  try {
+    const h = await checkAiGatewayHealthApi()
+    gatewayOnline.value = h.status === 'ready' || h.status === 'degraded'
+  } catch {
+    gatewayOnline.value = false
+    providers.value = []
+    models.value = []
+    policies.value = []
+    apiKeys.value = []
+    keyAudits.value = []
+    quotas.value = []
+    analytics.value = null
+    healthSnapshot.value = null
+    callLogs.value = { items: [], total: 0, page: 1, page_size: 20 }
+    loading.value = false
+    return
+  }
+
+  const errors: string[] = []
+  await Promise.allSettled([
+    listProvidersApi()
+      .then((res) => {
+        providers.value = res
+      })
+      .catch((e) => errors.push(`供应商: ${extractErrorMessage(e)}`)),
+    listModelsApi()
+      .then((res) => {
+        models.value = res
+      })
+      .catch((e) => errors.push(`模型: ${extractErrorMessage(e)}`)),
+    listRoutingPoliciesApi()
+      .then((res) => {
+        policies.value = res
+      })
+      .catch((e) => errors.push(`路由: ${extractErrorMessage(e)}`)),
+    listApiKeysApi()
+      .then((res) => {
+        apiKeys.value = res
+      })
+      .catch((e) => errors.push(`密钥: ${extractErrorMessage(e)}`)),
+    listKeyAccessAuditsApi(50)
+      .then((res) => {
+        keyAudits.value = res
+      })
+      .catch(() => {
+        keyAudits.value = []
+      }),
+    listQuotasApi()
+      .then((res) => {
+        quotas.value = res
+      })
+      .catch((e) => errors.push(`配额: ${extractErrorMessage(e)}`)),
+    getUsageCostAnalyticsApi(analyticsDays.value)
+      .then((res) => {
+        analytics.value = res
+      })
+      .catch(() => {
+        analytics.value = null
+      }),
+    getHealthMonitorApi()
+      .then((res) => {
+        healthSnapshot.value = res
+      })
+      .catch(() => {
+        healthSnapshot.value = null
+      }),
+    listCallLogsApi({ page: 1, page_size: 20 })
+      .then((res) => {
+        callLogs.value = res
+      })
+      .catch(() => {
+        callLogs.value = { items: [], total: 0, page: 1, page_size: 20 }
+      }),
+  ])
+
+  if (errors.length > 0) {
+    loadError.value = `部分模型网关接口返回异常：${errors.join('；')}`
+  }
+  loading.value = false
+  void ui.refreshHealth()
+}
+
+onMounted(() => {
+  void loadAll()
+})
 </script>
 
 <style scoped>
@@ -116,93 +396,14 @@ const providerAdapters = [
   flex-direction: column;
   gap: 16px;
 }
-
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
 .telemetry-strip {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
   gap: 14px;
-}
-
-.adapter-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-  gap: 12px;
-}
-
-.adapter-tile {
-  padding: 14px;
-  border-radius: 10px;
-  background: rgba(3, 7, 18, 0.48);
-  border: 1px solid var(--eaop-border-subtle);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.adapter-top {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
-}
-
-.adapter-name {
-  font-size: 14px;
-  color: var(--eaop-text-primary);
-}
-
-.adapter-proto {
-  font-family: var(--eaop-font-mono);
-  font-size: 11px;
-  color: var(--eaop-text-secondary);
-}
-
-.adapter-foot {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
-  margin-top: 2px;
-}
-
-.adapter-note {
-  font-size: 11px;
-  color: var(--eaop-text-muted);
-}
-
-.routing-spec-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
-}
-
-.spec-panel {
-  background: rgba(3, 7, 18, 0.45);
-  border: 1px solid var(--eaop-border-subtle);
-  border-radius: 10px;
-  padding: 16px;
-}
-
-.spec-panel h4 {
-  margin: 0 0 10px;
-  font-size: 14px;
-  color: var(--eaop-primary);
-}
-
-.spec-panel ul {
-  margin: 0;
-  padding-left: 18px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  font-size: 13px;
-  color: var(--eaop-text-secondary);
-  line-height: 1.5;
-}
-
-@media (max-width: 900px) {
-  .routing-spec-grid {
-    grid-template-columns: 1fr;
-  }
 }
 </style>
