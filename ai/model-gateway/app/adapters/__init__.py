@@ -1,0 +1,36 @@
+from app.adapters.base import (
+    ChatMessage,
+    ProviderAdapter,
+    ProviderConnectionConfig,
+    ProviderHealthResult,
+    TokenUsage,
+    UnifiedChatRequest,
+    UnifiedChatResponse,
+    UnifiedEmbeddingRequest,
+    UnifiedEmbeddingResponse,
+    UnifiedRerankRequest,
+    UnifiedRerankResponse,
+    UnifiedStreamEvent,
+    classify_http_error,
+    classify_transport_error,
+)
+from app.adapters.registry import SUPPORTED_PROVIDER_TYPES, get_provider_adapter
+
+__all__ = [
+    "ChatMessage",
+    "ProviderAdapter",
+    "ProviderConnectionConfig",
+    "ProviderHealthResult",
+    "TokenUsage",
+    "UnifiedChatRequest",
+    "UnifiedChatResponse",
+    "UnifiedEmbeddingRequest",
+    "UnifiedEmbeddingResponse",
+    "UnifiedRerankRequest",
+    "UnifiedRerankResponse",
+    "UnifiedStreamEvent",
+    "classify_http_error",
+    "classify_transport_error",
+    "SUPPORTED_PROVIDER_TYPES",
+    "get_provider_adapter",
+]

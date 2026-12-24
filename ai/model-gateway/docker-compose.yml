@@ -1,0 +1,25 @@
+# Independent deployment template for EAOP Model Gateway (127.0.0.1:8095).
+# Reuses existing `eaop-iam-postgres` (dedicated `eaop_ai` DB), `eaop-iam-redis` (DB 1 + ACL), and `eaop_iam_net`.
+# Per M3 VM disk rules, do NOT run on the 93%-full VM until disk evaluation and separate authorization.
+
+name: eaop-model-gateway
+
+services:
+  eaop-ai-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: eaop-ai-api
+    restart: unless-stopped
+    mem_limit: 512m
+    env_file:
+      - .env
+    ports:
+      - "127.0.0.1:8095:8095"
+    networks:
+      - eaop_iam_net
+
+networks:
+  eaop_iam_net:
+    external: true
+    name: ${EAOP_IAM_NETWORK:-eaop_iam_net}

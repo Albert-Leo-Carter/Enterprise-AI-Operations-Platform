@@ -1,0 +1,115 @@
+name: CI - EAOP Model Gateway (M3)
+
+on:
+  push:
+    branches: [main, develop]
+    paths:
+      - "ai/model-gateway/**"
+      - "shared/iam_sdk/**"
+      - "apps/eaop-console/**"
+      - ".github/workflows/ci-model-gateway.yml"
+  pull_request:
+    branches: [main, develop]
+    paths:
+      - "ai/model-gateway/**"
+      - "shared/iam_sdk/**"
+      - "apps/eaop-console/**"
+
+jobs:
+  model-gateway-unit-and-security:
+    name: Model Gateway 16-Category Unit & Security Suite
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ai/model-gateway
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Verify Alembic 0001 upgrade & downgrade
+        env:
+          MIGRATION_DATABASE_URL: sqlite:///./ci_ai_mig.db
+        run: |
+          alembic upgrade head
+          alembic downgrade base
+          alembic upgrade head
+          rm -f ci_ai_mig.db
+      - name: Run pytest suite
+        run: pytest -v
+
+  model-gateway-live-pg16-redis7:
+    name: Model Gateway Live PG16 FORCE RLS, Append-Only Triggers & Redis 7 ACL
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-bookworm
+        env:
+          POSTGRES_DB: eaop_ai
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_super_password_123
+        ports:
+          - 5434:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6381:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    defaults:
+      run:
+        working-directory: ai/model-gateway
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Provision NOBYPASSRLS roles & migrate eaop_ai
+        env:
+          PGPASSWORD: ci_super_password_123
+          MIGRATION_DATABASE_URL: postgresql+psycopg://eaop_ai_owner:ci_owner_pwd_123@127.0.0.1:5434/eaop_ai
+        run: |
+          psql -h 127.0.0.1 -p 5434 -U postgres -d eaop_ai -c "CREATE ROLE eaop_ai_owner LOGIN PASSWORD 'ci_owner_pwd_123' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;"
+          psql -h 127.0.0.1 -p 5434 -U postgres -d eaop_ai -c "CREATE ROLE eaop_ai_app LOGIN PASSWORD 'ci_app_pwd_123' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;"
+          psql -h 127.0.0.1 -p 5434 -U postgres -d eaop_ai -c "GRANT CREATE, USAGE ON SCHEMA public TO eaop_ai_owner; ALTER SCHEMA public OWNER TO eaop_ai_owner; GRANT USAGE ON SCHEMA public TO eaop_ai_app;"
+          alembic upgrade head
+          psql -h 127.0.0.1 -p 5434 -U postgres -d eaop_ai -c "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO eaop_ai_app;"
+      - name: Run live PG16 FORCE RLS, Append-Only & Redis 7 tests
+        env:
+          AI_PG16_TEST_APP_URL: postgresql+asyncpg://eaop_ai_app:ci_app_pwd_123@127.0.0.1:5434/eaop_ai
+          AI_REDIS7_TEST_URL: redis://127.0.0.1:6381/1
+        run: pytest -v tests/test_iam_security_rls.py tests/test_rate_limiter.py
+
+  eaop-console-ai-platform-check:
+    name: EAOP Console TypeScript, Vitest & Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/eaop-console
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: apps/eaop-console/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: TypeScript typecheck
+        run: npm run typecheck
+      - name: Unit tests
+        run: npm run test
+      - name: Production build
+        run: npm run build
