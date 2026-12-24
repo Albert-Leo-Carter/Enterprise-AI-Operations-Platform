@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
+import { checkAiGatewayHealthApi } from '@/api/aiGateway'
 import { checkIamHealthApi } from '@/api/iam'
 import type { SystemServiceHealth } from '@/types/console'
 
@@ -47,6 +48,22 @@ export const useConsoleStore = defineStore('eaop-console-ui', () => {
     } catch {
       iamStatus = 'DEGRADED'
       iamDetail = '无法连接 /iam-api/health/ready'
+    }
+
+    let aiStatus: SystemServiceHealth['status'] = 'NOT_CONNECTED'
+    let aiDetail = 'Model Gateway (M3) 服务未启动或未配置 /ai-api 代理'
+    try {
+      const ah = await checkAiGatewayHealthApi()
+      if (ah.status === 'ready') {
+        aiStatus = 'HEALTHY'
+        aiDetail = `Model Gateway 就绪 · DB: ${ah.database} · Redis: ${ah.redis}`
+      } else {
+        aiStatus = 'DEGRADED'
+        aiDetail = `Model Gateway 降级 · 状态: ${ah.status}`
+      }
+    } catch {
+      aiStatus = 'NOT_CONNECTED'
+      aiDetail = 'Model Gateway (M3) 暂未连接（待启动或部署 /ai-api）'
     } finally {
       checkingHealth.value = false
     }
@@ -78,10 +95,10 @@ export const useConsoleStore = defineStore('eaop-console-ui', () => {
       },
       {
         key: 'ai_platform',
-        name: 'EAOP 共享 AI 平台 (Model/Agent/RAG)',
+        name: 'EAOP 统一大模型网关 (Model Gateway)',
         layer: 'L2_AI',
-        status: 'NOT_CONNECTED',
-        detail: '待 M3–M7 后端阶段交付后接入（端口 127.0.0.1:8095）',
+        status: aiStatus,
+        detail: aiDetail,
         checked_at: checkedAt,
       },
     ]

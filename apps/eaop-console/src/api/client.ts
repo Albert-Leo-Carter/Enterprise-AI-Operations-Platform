@@ -51,6 +51,15 @@ export const iamHttpClient = axios.create({
   },
 })
 
+export const aiGatewayClient = axios.create({
+  baseURL: AI_API_BASE,
+  timeout: 30000,
+  headers: {
+    'Content-Type': 'application/json',
+    'X-EAOP-App-Id': 'eaop_console',
+  },
+})
+
 // Single-flight promise prevents concurrent 401 refresh races from triggering Refresh Token reuse circuit breaker
 let inflightRefresh: Promise<string | null> | null = null
 
@@ -89,56 +98,61 @@ interface RetryableRequestConfig extends InternalAxiosRequestConfig {
   _netRetryCount?: number
 }
 
-iamHttpClient.interceptors.request.use((config: InternalAxiosRequestConfig) => {
-  const token = getStoredAccessToken()
-  if (token && !config.headers.Authorization) {
-    config.headers.Authorization = `Bearer ${token}`
-  }
-  if (!config.headers['X-Trace-Id']) {
-    config.headers['X-Trace-Id'] = createTraceId()
-  }
-  return config
-})
-
-iamHttpClient.interceptors.response.use(
-  (response) => response,
-  async (error: AxiosError<{ code?: string; message?: string; detail?: unknown }>) => {
-    const original = error.config as RetryableRequestConfig | undefined
-    const status = error.response?.status
-    const url = original?.url || ''
-
-    const isAuthEndpoint =
-      url.includes('/api/v1/auth/login') ||
-      url.includes('/api/v1/auth/refresh') ||
-      url.includes('/api/v1/auth/logout')
-
-    // 1. Safe single-flight Refresh Token rotation on 401
-    if (status === 401 && original && !original._authRetried && !isAuthEndpoint) {
-      original._authRetried = true
-      if (!inflightRefresh) {
-        inflightRefresh = performTokenRefresh().finally(() => {
-          inflightRefresh = null
-        })
-      }
-      const newToken = await inflightRefresh
-      if (newToken) {
-        original.headers.Authorization = `Bearer ${newToken}`
-        return iamHttpClient(original)
-      }
+function attachGatewayInterceptors(client: typeof iamHttpClient): void {
+  client.interceptors.request.use((config: InternalAxiosRequestConfig) => {
+    const token = getStoredAccessToken()
+    if (token && !config.headers.Authorization) {
+      config.headers.Authorization = `Bearer ${token}`
     }
-
-    // 2. Bounded single retry for idempotent GET requests on transient network/503 error
-    const method = (original?.method || 'get').toLowerCase()
-    const isTransient = !error.response || status === 502 || status === 503 || status === 504
-    if (original && method === 'get' && isTransient && (original._netRetryCount ?? 0) < 1) {
-      original._netRetryCount = (original._netRetryCount ?? 0) + 1
-      await new Promise((resolve) => setTimeout(resolve, 250))
-      return iamHttpClient(original)
+    if (!config.headers['X-Trace-Id']) {
+      config.headers['X-Trace-Id'] = createTraceId()
     }
+    return config
+  })
 
-    return Promise.reject(error)
-  }
-)
+  client.interceptors.response.use(
+    (response) => response,
+    async (error: AxiosError<{ code?: string; message?: string; detail?: unknown }>) => {
+      const original = error.config as RetryableRequestConfig | undefined
+      const status = error.response?.status
+      const url = original?.url || ''
+
+      const isAuthEndpoint =
+        url.includes('/api/v1/auth/login') ||
+        url.includes('/api/v1/auth/refresh') ||
+        url.includes('/api/v1/auth/logout')
+
+      // 1. Safe single-flight Refresh Token rotation on 401
+      if (status === 401 && original && !original._authRetried && !isAuthEndpoint) {
+        original._authRetried = true
+        if (!inflightRefresh) {
+          inflightRefresh = performTokenRefresh().finally(() => {
+            inflightRefresh = null
+          })
+        }
+        const newToken = await inflightRefresh
+        if (newToken) {
+          original.headers.Authorization = `Bearer ${newToken}`
+          return client(original)
+        }
+      }
+
+      // 2. Bounded single retry for idempotent GET requests on transient network/503 error
+      const method = (original?.method || 'get').toLowerCase()
+      const isTransient = !error.response || status === 502 || status === 503 || status === 504
+      if (original && method === 'get' && isTransient && (original._netRetryCount ?? 0) < 1) {
+        original._netRetryCount = (original._netRetryCount ?? 0) + 1
+        await new Promise((resolve) => setTimeout(resolve, 250))
+        return client(original)
+      }
+
+      return Promise.reject(error)
+    }
+  )
+}
+
+attachGatewayInterceptors(iamHttpClient)
+attachGatewayInterceptors(aiGatewayClient)
 
 export interface ParsedApiError {
   status: number | null

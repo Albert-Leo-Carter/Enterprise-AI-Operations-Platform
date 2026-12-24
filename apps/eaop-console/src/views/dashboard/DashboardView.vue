@@ -140,21 +140,22 @@
       />
       <KpiMetricCard
         label="AI 模型调用量"
-        :value="null"
-        subtitle="契约：Model Gateway 统计"
+        :value="aiGatewayOnline && aiAnalytics ? aiAnalytics.summary.total_calls : null"
+        :unit="aiGatewayOnline && aiAnalytics ? '次' : ''"
+        :subtitle="aiGatewayOnline && aiAnalytics ? `平均延迟 ${aiAnalytics.summary.avg_latency_ms}ms · 失败率 ${aiAnalytics.summary.failure_rate_pct}%` : '契约：Model Gateway 统计'"
         icon="Cpu"
         accent="ai"
-        source-kind="NOT_CONNECTED"
-        source-label="待 M3 接入"
+        :source-kind="aiGatewayOnline && aiAnalytics ? 'LIVE_SYSTEM' : 'NOT_CONNECTED'"
+        :source-label="aiGatewayOnline && aiAnalytics ? 'Model Gateway' : '待 M3 连接'"
       />
       <KpiMetricCard
         label="Token 消耗 / AI 成本"
-        :value="null"
-        subtitle="精确 Decimal(18,6) 计量"
+        :value="aiGatewayOnline && aiAnalytics ? aiAnalytics.summary.total_tokens : null"
+        :subtitle="aiGatewayOnline && aiAnalytics ? aiCostSummaryText : '精确 Decimal(18,6) 计量'"
         icon="Coin"
         accent="ai"
-        source-kind="NOT_CONNECTED"
-        source-label="待 M3/M7"
+        :source-kind="aiGatewayOnline && aiAnalytics ? 'LIVE_SYSTEM' : 'NOT_CONNECTED'"
+        :source-label="aiGatewayOnline && aiAnalytics ? '多币种核算' : '待 M3 连接'"
       />
       <KpiMetricCard
         label="Agent 成功率"
@@ -172,6 +173,7 @@
       :time-window-label="timeWindowLabel"
       :subsidiaries="subsidiaries"
       :login-telemetry="loginTelemetry"
+      :ai-analytics="aiGatewayOnline ? aiAnalytics : null"
     />
 
     <!-- Bottom Live Activity Stream -->
@@ -235,6 +237,7 @@ import StatusPulse from '@/components/StatusPulse.vue'
 import DashboardChartsGrid, { type LoginTelemetryBreakdown } from './DashboardChartsGrid.vue'
 import { BUSINESS_APPLICATIONS_CATALOG } from '@/api/contracts'
 import { extractErrorMessage } from '@/api/client'
+import { checkAiGatewayHealthApi, getUsageCostAnalyticsApi } from '@/api/aiGateway'
 import {
   getOrgTreeApi,
   listAuditLogsApi,
@@ -247,6 +250,7 @@ import {
 import { useAuthStore } from '@/stores/auth'
 import { useConsoleStore } from '@/stores/console'
 import type { AuditLogSummary, OrgUnitNode, PersonnelChangeSummary, SubsidiaryOverviewItem } from '@/types/iam'
+import type { GatewayUsageCostAnalytics } from '@/types/aiGateway'
 import { CHANGE_TYPE_META, formatDateTime } from '@/utils/format'
 
 const router = useRouter()
@@ -267,9 +271,17 @@ const subsidiaries = ref<SubsidiaryOverviewItem[]>([])
 const loginTelemetry = ref<LoginTelemetryBreakdown | null>(null)
 const recentAudits = ref<AuditLogSummary[]>([])
 const pendingChanges = ref<PersonnelChangeSummary[]>([])
+const aiGatewayOnline = ref(false)
+const aiAnalytics = ref<GatewayUsageCostAnalytics | null>(null)
 
 const liveAppCount = BUSINESS_APPLICATIONS_CATALOG.filter((a) => a.status === 'LIVE').length
 const totalAppCount = BUSINESS_APPLICATIONS_CATALOG.length
+
+const aiCostSummaryText = computed(() => {
+  const entries = Object.entries(aiAnalytics.value?.summary.costs_by_currency ?? {})
+  if (entries.length === 0) return '暂无计费成本（严格按币种分列）'
+  return entries.map(([curr, amt]) => `${amt} ${curr}`).join(' · ')
+})
 
 const iamHealthy = computed(() =>
   ui.servicesHealth.some((s) => s.key === 'iam' && s.status === 'HEALTHY')
@@ -295,7 +307,23 @@ async function loadDashboard(): Promise<void> {
   errorMessage.value = ''
   const errors: string[] = []
 
-  const tasks: Promise<void>[] = [ui.refreshHealth()]
+  const tasks: Promise<void>[] = [
+    ui.refreshHealth(),
+    checkAiGatewayHealthApi()
+      .then(async (h) => {
+        aiGatewayOnline.value = h.status === 'ready' || h.status === 'degraded'
+        if (aiGatewayOnline.value) {
+          const days = timeWindow.value === '7d' ? 7 : timeWindow.value === '24h' ? 1 : 30
+          aiAnalytics.value = await getUsageCostAnalyticsApi(days)
+        } else {
+          aiAnalytics.value = null
+        }
+      })
+      .catch(() => {
+        aiGatewayOnline.value = false
+        aiAnalytics.value = null
+      }),
+  ]
 
   if (auth.hasPermission('iam:org:read')) {
     tasks.push(

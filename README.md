@@ -2,7 +2,7 @@
 
 **集团级企业 AI 智能运营平台（Monorepo 单仓库多项目架构）**
 
-> **建设状态透明声明**：EAOP 严格采用**三层产品架构**分阶段演进。当前已完成四大核心交付：① **`apps/eaop-console/`（Phase 3 M2 第一层集团统一运营门户，科技感暗色 Design System + 12 大模块 + 真实 IAM 集成与浏览器 E2E 验收）**；② **`platform/iam/` + `shared/iam_sdk/`（Phase 2/2.5 第二层集团统一身份认证、三级租户、组织树、RBAC/SoD 与人员变更审批中心）**；③ **`apps/iam-admin/`（Phase 2.5 集团 IAM 专属治理后台，独立 Nginx 容器运行于 `8091`）**；④ **`apps/reconcilex/`（第三层首个正式业务应用 V1.2.1，虚拟机实机运行于 `AUTH_MODE=hybrid` 端口 `8088`）**。第二层共享 AI 平台后端（`ai/*` M3–M7）、`platform/workflow`、`data/` 及其他规划业务应用（`SupplyChainX`/`IndustrialX`/`FinanceX`/`AssetX`）均按真实状态标注为待建设/规划中（`PLANNED`）。
+> **建设状态透明声明**：EAOP 严格采用**三层产品架构**分阶段演进。当前已完成五大核心交付：① **`apps/eaop-console/`（Phase 3 M2 + M3 第一层集团统一运营门户，科技感暗色 Design System + 12 大模块 + 9 项统一模型网关实时治理面板 + 真实 IAM/Model Gateway 浏览器 E2E 验收）**；② **`ai/model-gateway/`（Phase 3 M3 第二层集团统一大模型网关，9 大厂商适配器、MultiFernet 密钥保险库、8 种智能路由、Redis 滑动窗口限流、Decimal(18,6) 多币种版本化计费、5 事件 SSE 流式与 PG16 `eaop_ai` FORCE RLS 迁移，本地测试与联调通过，虚拟机实机部署待磁盘评估授权）**；③ **`platform/iam/` + `shared/iam_sdk/`（Phase 2/2.5 第二层集团统一身份认证、三级租户、组织树、RBAC/SoD 与人员变更审批中心）**；④ **`apps/iam-admin/`（Phase 2.5 集团 IAM 专属治理后台，独立 Nginx 容器运行于 `8091`）**；⑤ **`apps/reconcilex/`（第三层首个正式业务应用 V1.2.1，虚拟机实机运行于 `AUTH_MODE=hybrid` 端口 `8088`）**。其余 AI 平台后端（M4 Agent Engine、M5 Multi-Agent、M6 RAG/Memory/Tool Registry、M7 Observability）、`platform/workflow`、`data/` 及其他规划业务应用（`SupplyChainX`/`IndustrialX`/`FinanceX`/`AssetX`）均按真实状态标注为待建设/规划中（`PLANNED`）。
 
 ---
 
@@ -66,13 +66,14 @@ flowchart TB
 
 | 目录 | 定位 | 当前状态 |
 | :--- | :--- | :--- |
-| [`apps/eaop-console/`](apps/eaop-console/) | **EAOP 集团统一运营门户（Enterprise Intelligence Center · 科技感暗色指挥中心 · 12 大模块）** | **已实现（Phase 3 M2 · 本地测试与 IAM 实机联调通过）** |
+| [`apps/eaop-console/`](apps/eaop-console/) | **EAOP 集团统一运营门户（Enterprise Intelligence Center · 12 大模块 + 模型网关 9 项实时治理视图）** | **已实现（Phase 3 M2–M3 · 本地测试与实机浏览器 E2E 通过）** |
+| [`ai/model-gateway/`](ai/model-gateway/) | **集团统一大模型网关（多厂商适配、MultiFernet 密钥库、8 种路由熔断、Redis 限流、Decimal 多币种核算与 SSE 流式）** | **已实现（Phase 3 M3 · 本地 28 项测试通过；虚拟机部署待授权）** |
 | [`apps/reconcilex/`](apps/reconcilex/) | **ReconcileX 跨系统业财智能对账与异常处理平台（V1.2.1 + Hybrid 实机接入）** | **已实现（已实机部署验证）** |
 | [`apps/iam-admin/`](apps/iam-admin/) | **EAOP 集团 IAM 可视化管理控制台（Vue 3 + Element Plus + 独立容器部署）** | **已实现（Phase 2.5 · 已实机部署）** |
 | [`platform/iam/`](platform/iam/) & [`shared/iam_sdk/`](shared/iam_sdk/) | **集团统一身份认证、三级租户（集团总部↔子公司）、组织树、RBAC/SoD 与安全审计中心** | **已实现（Phase 2 / 2.5 · 已实机部署）** |
-| `docs/architecture/`、`docs/iam/`、`docs/ai/` & `docs/audit/` | 集团架构文档体系、Phase 2.5/Phase 3 M1-M2 专题设计文档、验收报告与 CI 流水线 | **持续完善** |
+| `docs/architecture/`、`docs/iam/`、`docs/ai/` & `docs/audit/` | 集团架构文档体系、Phase 2.5/Phase 3 M1-M3 专题设计/实现文档、验收报告与 CI 流水线 | **持续完善** |
 | `platform/workflow/` & `platform/approval/` | 通用工作流引擎与集团跨应用分级审批中心 | **未来规划** |
-| `ai/` | Agent 引擎、多 Agent 编排、模型网关、知识库、记忆架构、RAG 引擎 | **未来规划** |
+| `ai/agent-engine/`、`orchestration/`、`knowledge-base/`、`rag-engine/`、`memory/` | Agent 引擎、多 Agent 编排、企业知识库、RAG 检索与五层受控记忆（M4–M7） | **待建设（规划中）** |
 | `data/` | 数据接入与交换、数据治理、数据质量、数据血缘、元数据管理 | **未来规划** |
 | `infrastructure/` | 集团统一 Docker、Nginx、监控观测、集中日志与运维脚本 | **未来规划** |
 | `shared/` | 跨应用契约（Contracts）、共享 Schema 与公共工具库 | **未来规划** |
@@ -126,7 +127,9 @@ Enterprise-AI-Operations-Platform/
 │   └── workflow/ & approval/    # 【未来规划】通用工作流引擎与集团跨应用审批中心
 ├── shared/
 │   └── iam_sdk/                 # 【已实现】跨子系统 RS256 JWKS 零信任验签与吊销 SDK
-├── ai/                          # 【未来规划】Agent 引擎/编排/模型网关/知识库/记忆/RAG
+├── ai/
+│   ├── model-gateway/           # 【已实现 · Phase 3 M3】集团统一大模型网关（FastAPI + MultiFernet + PG16 FORCE RLS + Redis ACL）
+│   └── agent-engine/ ...        # 【待建设 · M4–M7】Agent 引擎/多 Agent 编排/知识库/记忆/RAG/可观测性
 ├── data/                        # 【未来规划】数据接入/治理/质量/血缘/元数据
 ├── infrastructure/              # 【未来规划】集团统一 Docker/Nginx/监控/日志/运维脚本
 ├── docs/
@@ -194,5 +197,5 @@ npm run build
 - **Phase 1（已完成）**：完成 ReconcileX V1.0 → V1.2.1 全栈交付（确定性对账、跨期滚存、聚类批量处置、自动化连接器、ZSTD 冷归档与运维观测），完成 EAOP 集团 Monorepo 仓库初始化与工程质量审计。
 - **Phase 2（已完成）**：在 `platform/iam/` 落地集团统一身份认证与权限中心（模块化单体：RS256 JWKS 轮换、Refresh 重放熔断、三级租户单向无感切换、子公司零越权隔离、集团↔子公司人员调动审批流、11 表 PG16 `FORCE RLS` + 2 个 Append-Only 触发器），沉淀 `shared/iam_sdk/`。
 - **Phase 2.5（已完成）**：完成 CentOS 虚拟机全量一致性备份、Alembic `0005` 增量迁移、主业务租户精准身份同步（16 历史账号 UUIDv7 与 Argon2id 零改动、重名邮箱 Fail-Closed 拦截）、`AUTH_MODE=hybrid` 实机联调与回滚演练后正式切流保留；完成集团级 IAM 可视化管理控制台 [`apps/iam-admin/`](apps/iam-admin/) 10 大模块建设、独立容器部署与全栈实机验收（详见 [`docs/audit/EAOP-PHASE2.5-ACCEPTANCE.md`](docs/audit/EAOP-PHASE2.5-ACCEPTANCE.md)）。
-- **Phase 3（推进中）**：已完成 **M1**（6 篇三层总体架构、科技感门户 Design System 与 AI 平台设计规范）与 **M2**（第一层集团统一门户 [`apps/eaop-console/`](apps/eaop-console/) 12 大模块建设、真实 IAM 实机联调、Vitest 自动化与浏览器 E2E 验收，详见 [`docs/audit/EAOP-CONSOLE-ACCEPTANCE.md`](docs/audit/EAOP-CONSOLE-ACCEPTANCE.md)）；下一阶段按序实施 M3（Model Gateway）、M4（Agent Engine）、M5（Multi-Agent）、M6（RAG/Memory/Tool Registry）、M7（AI Observability）与 M8（全栈部署验收）。
+- **Phase 3（推进中）**：已完成 **M1**（6 篇三层总体架构、科技感门户 Design System 与 AI 平台设计规范）、**M2**（第一层集团统一门户 [`apps/eaop-console/`](apps/eaop-console/) 12 大模块建设与真实 IAM E2E 验收，详见 [`docs/audit/EAOP-CONSOLE-ACCEPTANCE.md`](docs/audit/EAOP-CONSOLE-ACCEPTANCE.md)）与 **M3**（第二层集团统一大模型网关 [`ai/model-gateway/`](ai/model-gateway/) 全栈实现、16 类自动化测试、EAOP Console 9 项 AI 治理面板扩展与本地全链路浏览器实机验收，详见 [`docs/ai/EAOP-MODEL-GATEWAY-IMPLEMENTATION.md`](docs/ai/EAOP-MODEL-GATEWAY-IMPLEMENTATION.md) 与 [`docs/audit/EAOP-MODEL-GATEWAY-ACCEPTANCE.md`](docs/audit/EAOP-MODEL-GATEWAY-ACCEPTANCE.md)）；下一阶段按序实施 M4（Agent Engine）、M5（Multi-Agent）、M6（RAG/Memory/Tool Registry）、M7（AI Observability）与 M8（磁盘评估授权后的全栈部署验收）。
 - **Phase 4（规划中）**：基于 EAOP 共享底座孵化第二、第三业务子系统（供应链智能、金融风控、工业智能与企业资产管理），并按需通过 `AnalyticsRepository` 抽象接入 ClickHouse 千万级分析能力。
