@@ -1,0 +1,119 @@
+name: CI - EAOP Agent Engine (M4)
+
+on:
+  push:
+    branches: [main, develop, feature/agent-engine]
+    paths:
+      - "ai/agent-engine/**"
+      - "shared/iam_sdk/**"
+      - "apps/eaop-console/**"
+      - ".github/workflows/ci-agent-engine.yml"
+  pull_request:
+    branches: [main, develop]
+    paths:
+      - "ai/agent-engine/**"
+      - "shared/iam_sdk/**"
+      - "apps/eaop-console/**"
+
+jobs:
+  agent-engine-unit-and-security:
+    name: Agent Engine 21-Category Unit, Security & Recovery Suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: ai/agent-engine
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Verify Alembic 0002 upgrade, downgrade & re-upgrade
+        env:
+          MIGRATION_DATABASE_URL: sqlite:///./ci_agent_mig.db
+        run: |
+          alembic upgrade head
+          alembic downgrade base
+          alembic upgrade head
+          rm -f ci_agent_mig.db
+      - name: Run full pytest suite
+        run: pytest -v
+
+  agent-engine-live-pg16-redis7:
+    name: Agent Engine Live PG16 FORCE RLS, Append-Only Triggers & Coexistence
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-bookworm
+        env:
+          POSTGRES_DB: eaop_ai
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_super_password_123
+        ports:
+          - 5435:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6382:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install M3 & M4 dependencies
+        run: |
+          pip install -r ai/model-gateway/requirements.txt
+          pip install -r ai/agent-engine/requirements.txt
+      - name: Provision NOBYPASSRLS roles & verify M3+M4 coexistence in eaop_ai
+        env:
+          PGPASSWORD: ci_super_password_123
+          MIGRATION_DATABASE_URL: postgresql+psycopg://eaop_ai_owner:ci_owner_pwd_123@127.0.0.1:5435/eaop_ai
+        run: |
+          psql -h 127.0.0.1 -p 5435 -U postgres -d eaop_ai -c "CREATE ROLE eaop_ai_owner LOGIN PASSWORD 'ci_owner_pwd_123' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;"
+          psql -h 127.0.0.1 -p 5435 -U postgres -d eaop_ai -c "CREATE ROLE eaop_ai_app LOGIN PASSWORD 'ci_app_pwd_123' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;"
+          psql -h 127.0.0.1 -p 5435 -U postgres -d eaop_ai -c "GRANT CREATE, USAGE ON SCHEMA public TO eaop_ai_owner; ALTER SCHEMA public OWNER TO eaop_ai_owner; GRANT USAGE ON SCHEMA public TO eaop_ai_app;"
+          (cd ai/model-gateway && alembic upgrade head)
+          (cd ai/agent-engine && alembic upgrade head)
+          psql -h 127.0.0.1 -p 5435 -U postgres -d eaop_ai -c "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO eaop_ai_app;"
+      - name: Run live PG16 FORCE RLS & Append-Only verification
+        working-directory: ai/agent-engine
+        env:
+          AGENT_PG16_TEST_APP_URL: postgresql+asyncpg://eaop_ai_app:ci_app_pwd_123@127.0.0.1:5435/eaop_ai
+          REDIS_URL: redis://127.0.0.1:6382/2
+        run: pytest -v tests/test_iam_and_isolation.py tests/test_concurrency_and_recovery.py
+
+  eaop-console-agent-workspace-check:
+    name: EAOP Console TypeScript, Vitest & Production Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: apps/eaop-console
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: apps/eaop-console/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: TypeScript strict typecheck
+        run: npm run typecheck
+      - name: Vitest unit suite
+        run: npm run test
+      - name: Vite production build
+        run: npm run build
