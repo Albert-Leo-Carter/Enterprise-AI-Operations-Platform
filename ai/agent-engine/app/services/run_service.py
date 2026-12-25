@@ -182,6 +182,7 @@ async def execute_run(
         run_id=run.id,
         worker_id=worker_id,
         ttl_seconds=min(settings.DEFAULT_LEASE_TTL_SECONDS, max(10, run.timeout_seconds)),
+        min_fencing_token=int(run.fencing_token or 0),
     )
 
     t0 = time.perf_counter()

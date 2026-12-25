@@ -13,6 +13,7 @@ from app.core.db import get_engine
 from app.core.errors import AgentEngineError
 from app.core.security import redact_sensitive_text
 from app.middleware.request_guard import RequestGuardMiddleware
+from app.runtime.coordinator import get_run_coordinator
 from app.telemetry.metrics import render_prometheus_metrics
 
 
@@ -57,11 +58,12 @@ def create_app() -> FastAPI:
                 await conn.execute(text("SELECT 1"))
         except Exception:
             db_status = "error"
+        redis_health = await get_run_coordinator().check_health()
         return {
             "status": "ready" if db_status == "ok" else "degraded",
             "service": settings.APP_NAME,
             "database": db_status,
-            "redis": "configured" if settings.REDIS_URL else "in_memory_fallback",
+            "redis": str(redis_health["status"]),
             "model_gateway": settings.MODEL_GATEWAY_URL,
         }
 

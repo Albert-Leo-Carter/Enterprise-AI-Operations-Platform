@@ -14,6 +14,8 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import Any
 
+from redis.exceptions import AuthenticationError, NoPermissionError
+
 from app.core.config import get_settings
 from app.core.errors import RateLimitExceededError
 
@@ -39,10 +41,15 @@ class GatewayRateLimiter:
         if not self.key_prefix.endswith(":"):
             self.key_prefix += ":"
         self._redis: Any = None
+        self._last_backend: str = "in_memory_fallback"
         self._lock = asyncio.Lock()
         # In-memory sliding window fallback: key -> list[(timestamp_ms, member_id, weight)]
         self._mem_windows: dict[str, list[tuple[float, str, int]]] = defaultdict(list)
         self._mem_concurrency: dict[str, int] = defaultdict(int)
+
+    @property
+    def last_backend(self) -> str:
+        return self._last_backend
 
     def _get_redis(self) -> Any:
         if not self.redis_url or not self.redis_url.startswith(("redis://", "rediss://")):
@@ -55,8 +62,43 @@ class GatewayRateLimiter:
                 decode_responses=True,
                 socket_connect_timeout=1.5,
                 socket_timeout=1.5,
+                socket_keepalive=True,
+                health_check_interval=30,
+                retry_on_timeout=True,
             )
         return self._redis
+
+    async def reset_connection(self) -> None:
+        """Drop a broken/stale Redis pool so the next request reconnects cleanly."""
+        client = self._redis
+        self._redis = None
+        if client is not None and hasattr(client, "aclose"):
+            try:
+                await client.aclose()
+            except Exception:
+                pass
+
+    async def check_health(self) -> dict[str, Any]:
+        """Probe real Redis connectivity without ever exposing credentials."""
+        if not self.redis_url or not self.redis_url.startswith(("redis://", "rediss://")):
+            return {"status": "in_memory_fallback", "connected": False}
+        for attempt in range(2):
+            r = self._get_redis()
+            if r is None:
+                return {"status": "in_memory_fallback", "connected": False}
+            try:
+                if await r.ping():
+                    self._last_backend = "redis"
+                    return {"status": "ok", "connected": True}
+            except (AuthenticationError, NoPermissionError):
+                await self.reset_connection()
+                return {"status": "auth_error", "connected": False}
+            except Exception:
+                await self.reset_connection()
+                if attempt == 0:
+                    continue
+                return {"status": "degraded", "connected": False}
+        return {"status": "degraded", "connected": False}
 
     def make_key(self, kind: str, scope_key: str) -> str:
         return f"{self.key_prefix}{kind}:{scope_key}"
@@ -74,8 +116,12 @@ class GatewayRateLimiter:
         window_start_ms = now_ms - (self.WINDOW_SECONDS * 1000.0)
         ttl_ms = (self.WINDOW_SECONDS + 5) * 1000
 
-        r = self._get_redis()
-        if r is not None:
+        max_attempts = 2 if self.redis_url else 1
+        for attempt in range(max_attempts):
+            r = self._get_redis()
+            if r is None:
+                break
+            acquired_conc_keys.clear()
             try:
                 for spec in specs:
                     rpm_key = self.make_key("rpm", spec.scope_key)
@@ -124,13 +170,37 @@ class GatewayRateLimiter:
                     commit_pipe.zadd(tpm_key, {f"{request_id}:{max(1, estimated_tokens)}": now_ms})
                     commit_pipe.pexpire(tpm_key, ttl_ms)
                     await commit_pipe.execute()
+                self._last_backend = "redis"
                 return acquired_conc_keys
             except RateLimitExceededError:
                 raise
-            except Exception:
-                # Fail gracefully to local sliding window if Redis temporarily drops during dev
-                await self.release(acquired_conc_keys)
+            except (AuthenticationError, NoPermissionError):
                 acquired_conc_keys.clear()
+                if self.redis_url:
+                    await self.reset_connection()
+                break
+            except Exception:
+                # Clear broken pool and retry once so post-restart / transient drops recover immediately
+                had_partial = list(acquired_conc_keys)
+                acquired_conc_keys.clear()
+                if self.redis_url:
+                    await self.reset_connection()
+                    if had_partial:
+                        # Best-effort release on fresh connection if failure happened mid-multi-scope acquire
+                        try:
+                            fresh = self._get_redis()
+                            if fresh is not None:
+                                for ck in had_partial:
+                                    val = await fresh.decr(ck)
+                                    if val < 0:
+                                        await fresh.set(ck, 0, ex=60)
+                        except Exception:
+                            await self.reset_connection()
+                    if attempt == 0:
+                        continue
+                break
+
+        self._last_backend = "memory_fallback"
 
         async with self._lock:
             for spec in specs:
@@ -184,8 +254,11 @@ class GatewayRateLimiter:
             return
         now_ms = time.time() * 1000.0
         ttl_ms = (self.WINDOW_SECONDS + 5) * 1000
-        r = self._get_redis()
-        if r is not None:
+        max_attempts = 2 if self.redis_url else 1
+        for attempt in range(max_attempts):
+            r = self._get_redis()
+            if r is None:
+                break
             try:
                 pipe = r.pipeline()
                 for spec in specs:
@@ -193,9 +266,15 @@ class GatewayRateLimiter:
                     pipe.zadd(tpm_key, {f"{request_id}:adj:{delta}": now_ms})
                     pipe.pexpire(tpm_key, ttl_ms)
                 await pipe.execute()
+                self._last_backend = "redis"
                 return
             except Exception:
-                pass
+                if self.redis_url:
+                    await self.reset_connection()
+                    if attempt == 0:
+                        continue
+                break
+        self._last_backend = "memory_fallback"
         async with self._lock:
             for spec in specs:
                 tpm_key = self.make_key("tpm", spec.scope_key)
@@ -204,8 +283,11 @@ class GatewayRateLimiter:
     async def release(self, concurrency_keys: list[str]) -> None:
         if not concurrency_keys:
             return
-        r = self._get_redis()
-        if r is not None:
+        max_attempts = 2 if self.redis_url else 1
+        for attempt in range(max_attempts):
+            r = self._get_redis()
+            if r is None:
+                break
             try:
                 for key in concurrency_keys:
                     val = await r.decr(key)
@@ -213,7 +295,11 @@ class GatewayRateLimiter:
                         await r.set(key, 0, ex=60)
                 return
             except Exception:
-                pass
+                if self.redis_url:
+                    await self.reset_connection()
+                    if attempt == 0:
+                        continue
+                break
         async with self._lock:
             for key in concurrency_keys:
                 self._mem_concurrency[key] = max(0, self._mem_concurrency[key] - 1)
