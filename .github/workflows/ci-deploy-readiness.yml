@@ -74,6 +74,7 @@ jobs:
                       "path": self.path,
                       "auth": self.headers.get("Authorization", ""),
                       "trace": self.headers.get("X-Trace-Id", ""),
+                      "app_id": self.headers.get("X-EAOP-App-Id", ""),
                   }).encode()
                   self.send_response(200)
                   self.send_header("Content-Type", "application/json")
@@ -93,17 +94,19 @@ jobs:
           sleep 2
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18092/healthz)" = "200"
           for blocked in \
-            /iam-api/metrics /ai-api/metrics /agent-api/metrics \
-            /iam-api/api/v1/internal/authz /ai-api/api/v1/internal/check /agent-api/api/v1/internal/check; do
+            /metrics /internal/probe \
+            /iam-api/metrics /iam-api/internal/probe /iam-api/api/v1/internal/authz \
+            /ai-api/metrics /ai-api/internal/probe /ai-api/api/v1/internal/check \
+            /agent-api/metrics /agent-api/internal/probe /agent-api/api/v1/internal/check; do
             code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18092${blocked})"
             echo "BLOCKED_CHECK ${blocked} -> ${code}"
             test "${code}" = "403"
           done
-          curl -sf -H "Authorization: Bearer ci-test-jwt" -H "X-Trace-Id: tr-iam-1" http://127.0.0.1:18092/iam-api/health/ready | grep '"svc": "iam"' | grep 'ci-test-jwt' | grep 'tr-iam-1'
-          curl -sf -H "Authorization: Bearer ci-test-jwt" -H "X-Trace-Id: tr-ai-1" http://127.0.0.1:18092/ai-api/health/ready | grep '"svc": "model-gateway"' | grep 'ci-test-jwt' | grep 'tr-ai-1'
-          curl -sf -H "Authorization: Bearer ci-test-jwt" -H "X-Trace-Id: tr-agt-1" http://127.0.0.1:18092/agent-api/health/ready | grep '"svc": "agent-engine"' | grep 'ci-test-jwt' | grep 'tr-agt-1'
-          curl -sfN http://127.0.0.1:18092/ai-api/sse-probe | grep 'event: message_start'
-          curl -sfN http://127.0.0.1:18092/agent-api/sse-probe | grep 'event: message_start'
+          curl -sf -H "Authorization: Bearer ci-test-jwt" -H "X-Trace-Id: tr-iam-1" -H "X-EAOP-App-Id: eaop_console" "http://127.0.0.1:18092/iam-api/health/ready?probe=1" | grep -F '"svc": "iam"' | grep -F '/health/ready?probe=1' | grep -F 'ci-test-jwt' | grep -F 'tr-iam-1' | grep -F 'eaop_console'
+          curl -sf -H "Authorization: Bearer ci-test-jwt" -H "X-Trace-Id: tr-ai-1" -H "X-EAOP-App-Id: eaop_console" "http://127.0.0.1:18092/ai-api/health/ready?probe=2" | grep -F '"svc": "model-gateway"' | grep -F '/health/ready?probe=2' | grep -F 'ci-test-jwt' | grep -F 'tr-ai-1' | grep -F 'eaop_console'
+          curl -sf -H "Authorization: Bearer ci-test-jwt" -H "X-Trace-Id: tr-agt-1" -H "X-EAOP-App-Id: eaop_console" "http://127.0.0.1:18092/agent-api/health/ready?probe=3" | grep -F '"svc": "agent-engine"' | grep -F '/health/ready?probe=3' | grep -F 'ci-test-jwt' | grep -F 'tr-agt-1' | grep -F 'eaop_console'
+          curl -sfN http://127.0.0.1:18092/ai-api/sse-probe | grep -F 'event: message_start'
+          curl -sfN http://127.0.0.1:18092/agent-api/sse-probe | grep -F 'event: message_start'
           echo "ALL_NGINX_PROXY_SSE_AND_403_CHECKS_PASSED"
           docker rm -f eaop-console-test eaop-iam-api eaop-ai-api eaop-agent-api
           docker network rm eaop_ci_proxy_net
