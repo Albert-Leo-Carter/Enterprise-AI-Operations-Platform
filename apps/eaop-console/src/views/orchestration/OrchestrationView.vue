@@ -15,6 +15,22 @@
       </div>
 
       <div class="orch-controls">
+        <el-select
+          v-if="liveRuns.length > 0"
+          v-model="selectedLiveRunId"
+          size="small"
+          clearable
+          placeholder="选择 M4 单 Agent 真实运行拓扑..."
+          style="width: 260px"
+          @change="handleSelectLiveRun"
+        >
+          <el-option
+            v-for="r in liveRuns"
+            :key="r.id"
+            :label="`${r.agent_code} · ${r.status} · ${r.run_id.slice(0, 8)}`"
+            :value="r.id"
+          />
+        </el-select>
         <el-switch
           v-model="showSchemaPreview"
           active-text="查看拓扑契约预览"
@@ -39,8 +55,53 @@
       </div>
     </GlassCard>
 
+    <!-- Live M4 Single-Agent Real Execution Topology (When User Picks a Live Run) -->
+    <template v-if="liveGraph && !showSchemaPreview">
+      <div class="monitor-split">
+        <GlassCard variant="ai">
+          <div class="canvas-head">
+            <div>
+              <strong>M4 单 Agent 真实执行拓扑 · Run {{ liveGraph.run_id.slice(0, 12) }}</strong>
+              <span class="canvas-sub">来源：GET /agent-api/api/v1/ai/runs/{{ liveGraph.run_id }}/graph（M5 多 Agent 编排待后续扩展）</span>
+            </div>
+            <StatusPulse tone="live" label="实时 LangGraph 数据" />
+          </div>
+          <LangGraphCanvas
+            :graph="liveGraph"
+            :selected-node-id="selectedNode?.id ?? null"
+            @select-node="handleSelectNode"
+          />
+        </GlassCard>
+
+        <GlassCard class="node-inspector">
+          <template v-if="selectedNode">
+            <div class="node-detail-head">
+              <div>
+                <code class="eaop-code-pill">{{ selectedNode.node_type }}</code>
+                <h3 class="node-detail-title">{{ selectedNode.label }}</h3>
+              </div>
+              <el-tag size="small" :type="selectedNode.status === 'FAILED' ? 'danger' : 'success'">
+                {{ selectedNode.status }}
+              </el-tag>
+            </div>
+            <el-descriptions :column="2" border size="small" style="margin-bottom: 12px">
+              <el-descriptions-item label="执行顺序">Step #{{ selectedNode.order }}</el-descriptions-item>
+              <el-descriptions-item label="检查点 ID"><code>{{ selectedNode.checkpoint_id || '—' }}</code></el-descriptions-item>
+              <el-descriptions-item label="真实耗时">{{ selectedNode.latency_ms ?? '—' }} ms</el-descriptions-item>
+              <el-descriptions-item label="真实 Tokens">{{ selectedNode.tokens ?? '—' }}</el-descriptions-item>
+            </el-descriptions>
+            <div class="inspect-block">
+              <div class="inspect-label">节点日志（Append-Only 真实追踪）</div>
+              <pre class="eaop-code-block">{{ selectedNode.log_lines.join('\n') || '无日志' }}</pre>
+            </div>
+          </template>
+          <el-empty v-else description="点击左侧真实执行节点查看详情" :image-size="60" />
+        </GlassCard>
+      </div>
+    </template>
+
     <!-- Honest Empty State When Live Mode Active (M5 Not Yet Implemented) -->
-    <GlassCard v-if="!showSchemaPreview" variant="ai">
+    <GlassCard v-else-if="!showSchemaPreview" variant="ai">
       <el-empty
         description="当前尚未接入 M5 LangGraph 多 Agent 实时运行流（GET /ai-api/api/v1/ai/runs/{run_id}/graph）。本页面严格遵守不将静态流程图冒充真实执行引擎原则。"
         :image-size="84"
@@ -119,21 +180,53 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import GlassCard from '@/components/GlassCard.vue'
 import ContractBadge from '@/components/ContractBadge.vue'
 import StatusPulse from '@/components/StatusPulse.vue'
 import LangGraphCanvas from './LangGraphCanvas.vue'
+import { checkAgentEngineHealthApi, getRunGraphApi, listAgentRunsApi } from '@/api/agentEngine'
 import { LANGGRAPH_ARCHITECTURE_SCHEMA_PREVIEW } from '@/api/contracts'
+import type { AgentRunRecord, SingleAgentGraphSnapshot } from '@/types/agentEngine'
 import type { OrchestrationNodeSpec } from '@/types/console'
 
 const previewGraph = LANGGRAPH_ARCHITECTURE_SCHEMA_PREVIEW
 const showSchemaPreview = ref(false)
 const selectedNode = ref<OrchestrationNodeSpec | null>(previewGraph.nodes[0] ?? null)
+const liveRuns = ref<AgentRunRecord[]>([])
+const selectedLiveRunId = ref<string>('')
+const liveGraph = ref<SingleAgentGraphSnapshot | null>(null)
 
 function handleSelectNode(node: OrchestrationNodeSpec): void {
   selectedNode.value = node
 }
+
+async function handleSelectLiveRun(runId: string): Promise<void> {
+  if (!runId) {
+    liveGraph.value = null
+    return
+  }
+  try {
+    const g = await getRunGraphApi(runId)
+    liveGraph.value = g
+    selectedNode.value = g.nodes[0] ?? null
+  } catch {
+    liveGraph.value = null
+  }
+}
+
+onMounted(() => {
+  void checkAgentEngineHealthApi()
+    .then(async (h) => {
+      if (h.status === 'ready' || h.status === 'degraded') {
+        const page = await listAgentRunsApi({ page: 1, page_size: 10 })
+        liveRuns.value = page.items
+      }
+    })
+    .catch(() => {
+      liveRuns.value = []
+    })
+})
 </script>
 
 <style scoped>

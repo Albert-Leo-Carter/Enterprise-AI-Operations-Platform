@@ -7,6 +7,7 @@ export default defineConfig(({ mode }) => {
   const iamTarget = env.VITE_IAM_PROXY_TARGET || 'http://127.0.0.1:8090'
   const keepPrefix = env.VITE_IAM_PROXY_KEEP_PREFIX === 'true'
   const aiTarget = env.VITE_AI_PROXY_TARGET || 'http://127.0.0.1:8095'
+  const agentTarget = env.VITE_AGENT_PROXY_TARGET || 'http://127.0.0.1:8096'
 
   return {
     plugins: [vue()],
@@ -38,6 +39,11 @@ export default defineConfig(({ mode }) => {
           target: aiTarget,
           changeOrigin: true,
           rewrite: (p) => p.replace(/^\/ai-api/, ''),
+        },
+        '/agent-api': {
+          target: agentTarget,
+          changeOrigin: true,
+          rewrite: (p) => p.replace(/^\/agent-api/, ''),
         },
       },
     },

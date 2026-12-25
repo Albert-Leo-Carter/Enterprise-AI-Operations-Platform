@@ -113,21 +113,23 @@
     <div class="kpi-grid-6">
       <KpiMetricCard
         label="注册 AI Agent 数量"
-        :value="null"
-        subtitle="契约：GET /ai-api/api/v1/ai/agents"
+        :value="agentEngineOnline && agentSummary ? agentSummary.total_agents : null"
+        :unit="agentEngineOnline && agentSummary ? `(${agentSummary.active_agents} 活跃)` : ''"
+        :subtitle="agentEngineOnline && agentSummary ? `待 HITL 审批 ${agentSummary.pending_approvals} 单` : '契约：GET /agent-api/api/v1/ai/agents'"
         icon="MagicStick"
         accent="ai"
-        source-kind="NOT_CONNECTED"
-        source-label="待 M4 接入"
+        :source-kind="agentEngineOnline && agentSummary ? 'LIVE_SYSTEM' : 'NOT_CONNECTED'"
+        :source-label="agentEngineOnline && agentSummary ? 'Agent Engine' : '待 M4 连接'"
       />
       <KpiMetricCard
-        label="今日 Agent 执行次数"
-        :value="null"
-        subtitle="契约：GET /ai-api/api/v1/ai/runs"
+        label="Agent 累计执行次数"
+        :value="agentEngineOnline && agentSummary ? agentSummary.total_runs : null"
+        :unit="agentEngineOnline && agentSummary ? '次' : ''"
+        :subtitle="agentEngineOnline && agentSummary ? `成功 ${agentSummary.succeeded_runs} · 失败 ${agentSummary.failed_runs}` : '契约：GET /agent-api/api/v1/ai/runs'"
         icon="Connection"
         accent="ai"
-        source-kind="NOT_CONNECTED"
-        source-label="待 M4 接入"
+        :source-kind="agentEngineOnline && agentSummary ? 'LIVE_SYSTEM' : 'NOT_CONNECTED'"
+        :source-label="agentEngineOnline && agentSummary ? 'Agent Engine' : '待 M4 连接'"
       />
       <KpiMetricCard
         label="今日业务处理量"
@@ -159,12 +161,12 @@
       />
       <KpiMetricCard
         label="Agent 成功率"
-        :value="null"
-        subtitle="基于真实完成/失败运行统计"
+        :value="agentEngineOnline && agentSummary ? `${agentSummary.success_rate_pct}%` : null"
+        :subtitle="agentEngineOnline && agentSummary ? `消耗 ${agentSummary.total_tokens} Tokens` : '基于真实完成/失败运行统计'"
         icon="TrendCharts"
         accent="ai"
-        source-kind="NOT_CONNECTED"
-        source-label="待 M4/M7"
+        :source-kind="agentEngineOnline && agentSummary ? 'LIVE_SYSTEM' : 'NOT_CONNECTED'"
+        :source-label="agentEngineOnline && agentSummary ? 'Agent Engine' : '待 M4 连接'"
       />
     </div>
 
@@ -238,6 +240,7 @@ import DashboardChartsGrid, { type LoginTelemetryBreakdown } from './DashboardCh
 import { BUSINESS_APPLICATIONS_CATALOG } from '@/api/contracts'
 import { extractErrorMessage } from '@/api/client'
 import { checkAiGatewayHealthApi, getUsageCostAnalyticsApi } from '@/api/aiGateway'
+import { checkAgentEngineHealthApi, getAgentObservabilitySummaryApi } from '@/api/agentEngine'
 import {
   getOrgTreeApi,
   listAuditLogsApi,
@@ -251,6 +254,7 @@ import { useAuthStore } from '@/stores/auth'
 import { useConsoleStore } from '@/stores/console'
 import type { AuditLogSummary, OrgUnitNode, PersonnelChangeSummary, SubsidiaryOverviewItem } from '@/types/iam'
 import type { GatewayUsageCostAnalytics } from '@/types/aiGateway'
+import type { AgentObservabilitySummary } from '@/types/agentEngine'
 import { CHANGE_TYPE_META, formatDateTime } from '@/utils/format'
 
 const router = useRouter()
@@ -273,6 +277,8 @@ const recentAudits = ref<AuditLogSummary[]>([])
 const pendingChanges = ref<PersonnelChangeSummary[]>([])
 const aiGatewayOnline = ref(false)
 const aiAnalytics = ref<GatewayUsageCostAnalytics | null>(null)
+const agentEngineOnline = ref(false)
+const agentSummary = ref<AgentObservabilitySummary | null>(null)
 
 const liveAppCount = BUSINESS_APPLICATIONS_CATALOG.filter((a) => a.status === 'LIVE').length
 const totalAppCount = BUSINESS_APPLICATIONS_CATALOG.length
@@ -322,6 +328,19 @@ async function loadDashboard(): Promise<void> {
       .catch(() => {
         aiGatewayOnline.value = false
         aiAnalytics.value = null
+      }),
+    checkAgentEngineHealthApi()
+      .then(async (h) => {
+        agentEngineOnline.value = h.status === 'ready' || h.status === 'degraded'
+        if (agentEngineOnline.value) {
+          agentSummary.value = await getAgentObservabilitySummaryApi()
+        } else {
+          agentSummary.value = null
+        }
+      })
+      .catch(() => {
+        agentEngineOnline.value = false
+        agentSummary.value = null
       }),
   ]
 
