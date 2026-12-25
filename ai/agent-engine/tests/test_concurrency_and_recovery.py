@@ -373,3 +373,77 @@ async def test_tool_receipt_idempotency_prevents_duplicate_side_effects_on_recov
     assert r2.reused_from_receipt is True
     assert r2.output == r1.output
     assert len(seen_calls) == 1  # Strictly zero duplicate side effects!
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not __import__("os").getenv("AI_REDIS7_TEST_URL"), reason="Live Redis 7 test requires AI_REDIS7_TEST_URL")
+async def test_live_redis7_lua_lease_ttl_fencing_and_isolation() -> None:
+    """Verify live Redis 7 Lua atomic release/renew, bounded TTL expiry, fencing token, and prefix isolation."""
+    import os
+
+    redis_url = os.environ["AI_REDIS7_TEST_URL"]
+    coord = RunCoordinator(redis_url=redis_url, key_prefix="eaop:ai:agent:")
+    tid, aid, rid = uuid4(), uuid4(), uuid4()
+    r = coord._get_redis()
+    assert r is not None
+
+    try:
+        # 1. Acquire lock with bounded TTL & verify key prefix + real Redis TTL
+        lease1 = await coord.acquire_run_lease(
+            tenant_id=tid, agent_id=aid, run_id=rid, worker_id="ci-worker-1", ttl_seconds=6
+        )
+        assert lease1.lock_key.startswith("eaop:ai:agent:lock:")
+        assert lease1.fencing_token == 1
+        ttl1 = await r.ttl(lease1.lock_key)
+        assert 1 <= ttl1 <= 6
+
+        # 2. Concurrent worker acquire blocked by real Redis SET NX
+        with pytest.raises(ConflictError):
+            await coord.acquire_run_lease(
+                tenant_id=tid, agent_id=aid, run_id=rid, worker_id="ci-worker-2", ttl_seconds=6
+            )
+
+        # 3. Real Redis Lua _LUA_SAFE_RENEW heartbeat succeeds for active owner
+        assert await coord.heartbeat_lease(lease1) is True
+
+        # 4. Stale worker with wrong owner_token CANNOT release active lock via real Lua script!
+        stale_lease = type(lease1)(
+            run_id=lease1.run_id,
+            lock_key=lease1.lock_key,
+            owner_token="stale-worker:forged",
+            fencing_token=lease1.fencing_token,
+            ttl_seconds=6,
+            concurrency_keys=(),
+        )
+        await coord.release_run_lease(stale_lease)
+        assert await r.get(lease1.lock_key) == lease1.owner_token
+
+        # 5. Legitimate owner Lua safe release removes lock; re-acquire bumps monotonic fencing_token -> 2
+        await coord.release_run_lease(lease1)
+        assert await r.get(lease1.lock_key) is None
+
+        lease2 = await coord.acquire_run_lease(
+            tenant_id=tid, agent_id=aid, run_id=rid, worker_id="ci-worker-2", ttl_seconds=6
+        )
+        assert lease2.fencing_token == 2
+
+        # 6. Simulate real Redis TTL auto-expiry -> next worker safely acquires lock with fencing_token -> 3
+        await r.pexpire(lease2.lock_key, 150)
+        await asyncio.sleep(0.25)
+        assert await r.get(lease2.lock_key) is None
+
+        lease3 = await coord.acquire_run_lease(
+            tenant_id=tid, agent_id=aid, run_id=rid, worker_id="ci-worker-3", ttl_seconds=6
+        )
+        assert lease3.fencing_token == 3
+        await coord.release_run_lease(lease3)
+    finally:
+        # Clean up ONLY this test's scoped keys (NEVER FLUSHDB / FLUSHALL!)
+        cleanup_keys = [
+            coord.make_key("lock", str(rid)),
+            coord.make_key("fence", str(rid)),
+            coord.make_key("conc:tenant", str(tid)),
+            coord.make_key("conc:agent", f"{tid}:{aid}"),
+        ]
+        await r.delete(*cleanup_keys)
+        await r.aclose()

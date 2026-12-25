@@ -152,13 +152,71 @@ def test_alembic_0002_upgrade_downgrade_and_pg16_force_rls_ddl() -> None:
 @pytest.mark.asyncio
 @pytest.mark.skipif(not os.getenv("AI_PG16_TEST_APP_URL"), reason="Live PG16 FORCE RLS test requires AI_PG16_TEST_APP_URL")
 async def test_live_pg16_agent_force_rls_and_append_only_triggers() -> None:
+    """Verify real PG16 FORCE RLS, Append-Only UPDATE/DELETE triggers, and LangGraph Checkpoint persistence."""
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+    from app.core.rls import apply_async_agent_rls_context
+    from app.models.agent import AgentDefinition, AgentRun
+    from app.runtime.checkpointer import EAOPDatabaseCheckpointSaver
+
     app_url = os.environ["AI_PG16_TEST_APP_URL"]
     engine = create_async_engine(app_url)
-    tid_a, tid_b = str(uuid4()), str(uuid4())
-    ev_id, run_id, agent_id, uid = str(uuid4()), str(uuid4()), str(uuid4()), str(uuid4())
+    session_factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    tid_a, tid_b = uuid4(), uuid4()
+    ev_id, tc_id, uid = uuid4(), uuid4(), uuid4()
     try:
+        # 1. Tenant A creates AgentDefinition + AgentRun + persists a real LangGraph checkpoint under NOBYPASSRLS
+        async with session_factory() as session:
+            await apply_async_agent_rls_context(session, tid_a)
+            agent = AgentDefinition(
+                tenant_id=tid_a,
+                agent_code=f"pg16_rls_{tid_a.hex[:8]}",
+                agent_name="PG16 RLS Verification Agent",
+                status="ACTIVE",
+                created_by=uid,
+            )
+            session.add(agent)
+            await session.flush()
+
+            run = AgentRun(
+                tenant_id=tid_a,
+                agent_id=agent.id,
+                agent_code=agent.agent_code,
+                agent_version=1,
+                user_id=uid,
+                trace_id=f"agtr-pg16-{tid_a.hex[:8]}",
+                status="RUNNING",
+                input_payload={"prompt": "PG16 checkpoint isolation check"},
+            )
+            session.add(run)
+            await session.commit()
+            agent_id, run_id = agent.id, run.id
+
+        saver_a = EAOPDatabaseCheckpointSaver(session_factory, tenant_id=tid_a, run_id=run_id)
+        chk_cfg = {"configurable": {"thread_id": str(run_id), "checkpoint_ns": ""}}
+        sample_chk = {
+            "v": 1,
+            "id": f"chk-pg16-{run_id.hex[:8]}",
+            "ts": "2026-12-25T00:00:00+00:00",
+            "channel_values": {
+                "agent_version": 1,
+                "status": "RUNNING",
+                "current_node": "reason_model",
+                "step_count": 1,
+                "messages": [{"role": "user", "content": "PG16 check"}],
+            },
+            "channel_versions": {"status": 1},
+            "versions_seen": {},
+        }
+        await saver_a.aput(chk_cfg, sample_chk, {"source": "loop", "step": 1}, {"status": 1})
+        restored_a = await saver_a.aget_tuple(chk_cfg)
+        assert restored_a is not None
+        assert restored_a.checkpoint["channel_values"]["agent_version"] == 1
+        assert restored_a.checkpoint["channel_values"]["current_node"] == "reason_model"
+
+        # 2. Tenant A inserts Append-Only audit rows & verifies UPDATE + DELETE blocked via SAVEPOINT (outer tx stays intact!)
         async with engine.begin() as conn:
-            await conn.execute(text("SELECT set_config('app.current_tenant_id', :tid, true)"), {"tid": tid_a})
+            await conn.execute(text("SELECT set_config('app.current_tenant_id', :tid, true)"), {"tid": str(tid_a)})
             await conn.execute(
                 text(
                     """
@@ -171,16 +229,51 @@ async def test_live_pg16_agent_force_rls_and_append_only_triggers() -> None:
                     )
                     """
                 ),
-                {"id": ev_id, "tid": tid_a, "rid": run_id, "aid": agent_id, "uid": uid},
+                {"id": str(ev_id), "tid": str(tid_a), "rid": str(run_id), "aid": str(agent_id), "uid": str(uid)},
             )
-            # Append-Only trigger MUST reject UPDATE
+            await conn.execute(
+                text(
+                    """
+                    INSERT INTO agent_tool_calls (
+                        id, tenant_id, run_id, agent_id, tool_name, tool_type, user_id, trace_id,
+                        step_number, input_args, output_summary, status, duration_ms, created_at
+                    ) VALUES (
+                        :id, :tid, :rid, :aid, 'reconcile_summary_query', 'FUNCTION_CALLING', :uid, 'agtr-rls',
+                        1, '{}'::json, '{}'::json, 'SUCCEEDED', 5, now()
+                    )
+                    """
+                ),
+                {"id": str(tc_id), "tid": str(tid_a), "rid": str(run_id), "aid": str(agent_id), "uid": str(uid)},
+            )
+
+            # Append-Only triggers MUST reject UPDATE and DELETE on BOTH audit tables without aborting committed rows!
             with pytest.raises(Exception):
-                await conn.execute(text("UPDATE agent_run_events SET tokens = 0 WHERE id = :id"), {"id": ev_id})
+                async with conn.begin_nested():
+                    await conn.execute(text("UPDATE agent_run_events SET tokens = 0 WHERE id = :id"), {"id": str(ev_id)})
+            with pytest.raises(Exception):
+                async with conn.begin_nested():
+                    await conn.execute(text("DELETE FROM agent_run_events WHERE id = :id"), {"id": str(ev_id)})
+            with pytest.raises(Exception):
+                async with conn.begin_nested():
+                    await conn.execute(text("UPDATE agent_tool_calls SET status = 'FAILED' WHERE id = :id"), {"id": str(tc_id)})
+            with pytest.raises(Exception):
+                async with conn.begin_nested():
+                    await conn.execute(text("DELETE FROM agent_tool_calls WHERE id = :id"), {"id": str(tc_id)})
+
+        # 3. Verify Tenant A sees its committed rows, while Tenant B sees strictly 0 rows & None checkpoint under FORCE RLS!
+        async with engine.begin() as conn:
+            await conn.execute(text("SELECT set_config('app.current_tenant_id', :tid, true)"), {"tid": str(tid_a)})
+            assert await conn.scalar(text("SELECT count(*) FROM agent_run_events WHERE id = :id"), {"id": str(ev_id)}) == 1
+            assert await conn.scalar(text("SELECT count(*) FROM agent_tool_calls WHERE id = :id"), {"id": str(tc_id)}) == 1
 
         async with engine.begin() as conn:
-            # Tenant B MUST see 0 rows under PG16 FORCE RLS
-            await conn.execute(text("SELECT set_config('app.current_tenant_id', :tid, true)"), {"tid": tid_b})
-            cnt = await conn.scalar(text("SELECT count(*) FROM agent_run_events WHERE id = :id"), {"id": ev_id})
-            assert cnt == 0
+            await conn.execute(text("SELECT set_config('app.current_tenant_id', :tid, true)"), {"tid": str(tid_b)})
+            assert await conn.scalar(text("SELECT count(*) FROM agent_run_events WHERE id = :id"), {"id": str(ev_id)}) == 0
+            assert await conn.scalar(text("SELECT count(*) FROM agent_tool_calls WHERE id = :id"), {"id": str(tc_id)}) == 0
+            assert await conn.scalar(text("SELECT count(*) FROM agent_runs WHERE id = :id"), {"id": str(run_id)}) == 0
+            assert await conn.scalar(text("SELECT count(*) FROM agent_checkpoints WHERE run_id = :rid"), {"rid": str(run_id)}) == 0
+
+        saver_b = EAOPDatabaseCheckpointSaver(session_factory, tenant_id=tid_b, run_id=run_id)
+        assert await saver_b.aget_tuple(chk_cfg) is None
     finally:
         await engine.dispose()

@@ -88,12 +88,12 @@ jobs:
           (cd ai/model-gateway && alembic upgrade head)
           (cd ai/agent-engine && alembic upgrade head)
           psql -h 127.0.0.1 -p 5435 -U postgres -d eaop_ai -c "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO eaop_ai_app;"
-      - name: Run live PG16 FORCE RLS & Append-Only verification
+      - name: Run live PG16 FORCE RLS, Checkpoint Persistence & Redis 7 Lua Lease verification
         working-directory: ai/agent-engine
         env:
-          AGENT_PG16_TEST_APP_URL: postgresql+asyncpg://eaop_ai_app:ci_app_pwd_123@127.0.0.1:5435/eaop_ai
-          REDIS_URL: redis://127.0.0.1:6382/2
-        run: pytest -v tests/test_iam_and_isolation.py tests/test_concurrency_and_recovery.py
+          AI_PG16_TEST_APP_URL: postgresql+asyncpg://eaop_ai_app:ci_app_pwd_123@127.0.0.1:5435/eaop_ai
+          AI_REDIS7_TEST_URL: redis://127.0.0.1:6382/2
+        run: pytest -v -rs tests/test_iam_and_isolation.py tests/test_concurrency_and_recovery.py
 
   eaop-console-agent-workspace-check:
     name: EAOP Console TypeScript, Vitest & Production Build
