@@ -69,16 +69,23 @@
               />
             </el-select>
             <div v-else class="ctx-static">
-              <strong>{{ auth.profile?.tenant_name }}</strong>
-              <el-tag size="small" :type="tenantMeta.tone" effect="plain">{{ tenantMeta.label }}</el-tag>
+              <el-tooltip
+                :content="auth.profile?.tenant_name || '—'"
+                placement="bottom"
+                :show-after="200"
+                :disabled="!auth.profile?.tenant_name"
+              >
+                <strong class="tenant-static-name">{{ auth.profile?.tenant_name || '—' }}</strong>
+              </el-tooltip>
+              <el-tag size="small" :type="tenantMeta.tone" effect="plain" class="tenant-type-tag">{{ tenantMeta.label }}</el-tag>
             </div>
           </div>
 
-          <span class="topbar-sep" />
+          <span class="topbar-sep hide-md" />
 
-          <div class="context-block hide-sm">
+          <div class="context-block hide-md">
             <span class="ctx-k">所属组织</span>
-            <span class="ctx-v">{{ auth.primaryOrgName }}</span>
+            <span class="ctx-v" :title="auth.primaryOrgName">{{ auth.primaryOrgName }}</span>
           </div>
         </div>
 
@@ -113,7 +120,7 @@
               <el-avatar :size="30" class="user-avatar">
                 {{ (auth.profile?.display_name || 'U').slice(0, 1).toUpperCase() }}
               </el-avatar>
-              <div class="user-meta hide-sm">
+              <div class="user-meta hide-user-meta">
                 <div class="user-name">{{ auth.profile?.display_name }}</div>
                 <div class="user-role">{{ (auth.profile?.roles || []).join(' / ') || '标准成员' }}</div>
               </div>
@@ -578,31 +585,68 @@ onBeforeUnmount(() => {
   gap: 12px;
 }
 
+.topbar-left {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.topbar-right {
+  flex-shrink: 0;
+}
+
 .context-block {
   display: flex;
   align-items: center;
   gap: 8px;
   font-size: 13px;
+  min-width: 0;
+  max-width: 100%;
+  white-space: nowrap;
 }
 
 .ctx-k {
   font-size: 11px;
   color: var(--eaop-text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .ctx-v {
   color: var(--eaop-text-primary);
   font-weight: 500;
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ctx-static {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.tenant-static-name {
+  display: block;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--eaop-text-primary);
+}
+
+.tenant-type-tag {
+  flex-shrink: 0;
 }
 
 .tenant-switcher {
   width: 216px;
+  flex-shrink: 0;
 }
 
 .topbar-sep {
@@ -698,11 +742,19 @@ onBeforeUnmount(() => {
   font-size: 13px;
   font-weight: 600;
   color: var(--eaop-text-primary);
+  max-width: 128px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .user-role {
   font-size: 11px;
   color: var(--eaop-text-muted);
+  max-width: 128px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .supervisory-strip {
@@ -805,14 +857,86 @@ onBeforeUnmount(() => {
   .hide-md {
     display: none;
   }
+  .console-topbar {
+    padding: 0 14px;
+    gap: 10px;
+  }
+  .topbar-left,
+  .topbar-right {
+    gap: 8px;
+  }
+  .tenant-static-name {
+    max-width: 200px;
+  }
+  .tenant-switcher {
+    width: 196px;
+  }
+}
+
+@media (max-width: 960px) {
+  .hide-user-meta {
+    display: none;
+  }
 }
 
 @media (max-width: 820px) {
-  .hide-sm {
+  .hide-sm,
+  .ctx-k {
     display: none;
+  }
+  .tenant-static-name {
+    max-width: 176px;
+  }
+  .tenant-switcher {
+    width: 172px;
   }
   .console-workspace {
     padding: 14px;
+  }
+}
+
+@media (max-width: 768px) {
+  .console-sidebar {
+    width: var(--eaop-sidebar-collapsed);
+  }
+  .brand-header {
+    justify-content: center;
+    padding: 0;
+  }
+  .brand-copy,
+  .nav-group-title,
+  .nav-label,
+  .nav-stage-tag,
+  .tenant-telemetry,
+  .collapse-btn span {
+    display: none !important;
+  }
+  .nav-item {
+    justify-content: center;
+    padding: 0;
+  }
+  .console-topbar {
+    padding: 0 12px;
+    gap: 8px;
+  }
+  .topbar-left,
+  .topbar-right {
+    gap: 6px;
+  }
+  .tenant-static-name {
+    max-width: 168px;
+  }
+  .tenant-switcher {
+    width: 168px;
+  }
+}
+
+@media (max-width: 560px) {
+  .health-pill {
+    display: none;
+  }
+  .tenant-static-name {
+    max-width: 136px;
   }
 }
 </style>
