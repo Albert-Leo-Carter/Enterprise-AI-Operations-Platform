@@ -190,6 +190,9 @@ async def test_live_pg16_agent_force_rls_and_append_only_triggers() -> None:
             )
             session.add(run)
             await session.commit()
+            # Regression check: post-commit session.refresh MUST re-apply PG16 FORCE RLS via Session.after_begin
+            await session.refresh(agent)
+            await session.refresh(run)
             agent_id, run_id = agent.id, run.id
 
         saver_a = EAOPDatabaseCheckpointSaver(session_factory, tenant_id=tid_a, run_id=run_id)
