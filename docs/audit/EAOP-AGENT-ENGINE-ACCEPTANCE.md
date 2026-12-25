@@ -2,9 +2,9 @@
 
 **项目**：Enterprise AI Operations Platform（EAOP）  
 **验收阶段**：Phase 3 M4（集团统一单 Agent 运行引擎 + EAOP Console Agent Workspace 集成）  
-**开发分支**：`feature/agent-engine`（基于 `develop` `e194809`）  
-**验收日期**：2026-12-24  
-**验收原则**：严格分离「代码实现」「自动化测试」「本地三服务真实联调」「虚拟机实际部署」四个独立维度；每项使用 `PASS` / `FAIL` / `BLOCKED` / `NOT TESTED` 如实定级，严禁混淆与夸大。
+**合并进度**：`feature/agent-engine`（`3e7ff7c`）已通过 `--no-ff` 合入 `develop`（`c3cc378`）并推送 `origin/develop`；**`main`（`11b60cf`）尚未合并，等待第二阶段授权**  
+**更新日期**：2026-12-25  
+**验收原则**：严格分离「代码实现」「自动化测试（含 CI 实机 PG16/Redis 7）」「本地三服务真实联调」「虚拟机实际部署」四个独立维度；每项使用 `PASS` / `FAIL` / `BLOCKED` / `NOT TESTED` 如实定级，严禁混淆与夸大。
 
 ---
 
@@ -12,10 +12,10 @@
 
 | 验收维度 | 结论 | 覆盖范围与边界声明 |
 |---|---|---|
-| **A. 代码实现** | **PASS** | `ai/agent-engine/` 全栈代码、Alembic `0002`（独立版本表 + PG16 `FORCE RLS` + Append-Only 触发器 DDL）、`apps/eaop-console/` Agent Workspace 模块、CI 工作流与文档全部落地，受保护目录零修改 |
-| **B. 自动化测试** | **PASS（本地 SQLite/FakeRedis 实测）；PG16/Redis7 实机 `NOT TESTED`** | Agent Engine `16 passed, 1 skipped [环境门控 PG16], 0 failed`（12.14s）；M3 Model Gateway 回归 `28 passed, 2 skipped, 0 failed`（1.76s）；EAOP Console `vue-tsc` 0 错、`17 passed`、`vite build` 通过 |
+| **A. 代码实现** | **PASS** | `ai/agent-engine/` 全栈代码、Alembic `0002`（独立版本表 `alembic_version_agent` + PG16 `FORCE RLS` + Append-Only 触发器 DDL）、`apps/eaop-console/` Agent Workspace 模块、CI 工作流与文档全部落地，受保护目录零修改 |
+| **B. 自动化测试（本地 + CI 实机 PG16/Redis 7）** | **PASS** | 本地受控回环环境：Agent Engine `16 passed, 2 skipped [PG16/Redis7 环境门控], 0 failed`（11.73s）；M3 回归 `28 passed, 2 skipped, 0 failed`（1.63s）；Console `vue-tsc` 0 错、`17 passed`、`vite build` 通过。**GitHub Actions 实机容器 CI（`develop c3cc378`）**：M4 Live PG16 + Redis 7 Job `10 passed, 0 skipped`（8.81s，Run `51703653546`）；M3 Live PG16 + Redis 7 Job `10 passed, 0 skipped`（0.83s，Run `51703653443`）；Console CI `17 passed`（Run `51703653681`） |
 | **C. 本地三服务真实联调** | **PASS（上游标记 `MOCK_UPSTREAM`）** | `EAOP Console (:8092) → Agent Engine (:8096, ALLOW_MOCK_GATEWAY_FALLBACK=false) → Model Gateway (:8095, MOCK_UPSTREAM) → 只读 IAM` 真实 HTTP 浏览器端到端全链路验证通过，4 次真实模型网关调用与 439 Tokens / 0.003165 USD 精算对齐 |
-| **D. 虚拟机实际部署** | **NOT TESTED** | CentOS 虚拟机磁盘使用率约 93%（剩余约 2.6 GB），遵循资源红线未执行任何虚拟机构建、镜像清理、数据库修改或容器部署；本地 Windows 亦未安装 Docker Engine，Docker 镜像构建同样标记 `NOT TESTED` |
+| **D. 虚拟机实际部署与 Docker 构建** | **NOT TESTED** | CentOS 虚拟机磁盘使用率约 93%（剩余约 2.6 GB），遵循资源红线未执行任何虚拟机构建、镜像清理、数据库修改或容器部署；本地 Windows 未安装 Docker Engine，应用 Dockerfile 镜像构建与 CentOS 部署均保持 `NOT TESTED` |
 
 ---
 
@@ -94,15 +94,61 @@
 2. **Element Plus / ECharts 良性浏览器提示**：`/ai-platform` 切换标签时浏览器控制台出现 1 条 `ResizeObserver loop completed with undelivered notifications.`，不影响任何功能与渲染。
 3. **M3 实机测试说明**：本次本地联调使用 M3 真实 HTTP 服务的 `mock` 供应商（`base_url="mock://eaop-local"`），标记为 **`MOCK_UPSTREAM`**；如需对接真实付费大模型，须先获得明确测试密钥与预算授权。
 
-### 5.2 未在本地执行的验证项
-- 本地实机 PostgreSQL 16 `FORCE RLS` / Append-Only 触发器执行与实机 Redis 7 执行：**`NOT TESTED`**（已纳入 `.github/workflows/ci-agent-engine.yml` 在 GitHub Actions 服务容器自动执行）。
-- Docker 镜像构建与 CentOS 虚拟机部署：**`NOT TESTED`**（须先完成虚拟机根分区磁盘评估并取得明确部署授权）。
+### 5.2 未执行事项与诚实边界
+- **Docker 应用镜像构建**：**`NOT TESTED`**（本地 Windows 无 Docker Engine，CentOS 虚拟机磁盘 93% 受限禁止镜像构建；CI 仅启动官方 `postgres:16-bookworm` 与 `redis:7-alpine` 服务容器，未构建应用业务镜像）。
+- **CentOS 虚拟机实际部署**：**`NOT TESTED`**（须先完成虚拟机根分区磁盘评估并取得明确部署授权）。
+- **真实付费大模型上游调用**：**`NOT TESTED`**（本地三服务联调明确标注为 `MOCK_UPSTREAM`，零未授权费用）。
 
-### 5.3 Git 合并申请（M4-F14）
-本阶段所有本地可验证项目均已 `PASS`，变更已隔离提交于分支 `feature/agent-engine`，未触碰 `develop` 与 `main`，未触碰任何受保护目录与原始 `E:\ReconcileX` 备份。现正式提请审阅并批准执行后续合并流程：
+---
 
-```text
-feature/agent-engine  ──(--no-ff)──▶  develop  ──(全量回归)──▶  main
-```
+## 六、第一阶段合并（`develop`）、全量回归与真实 PG16/Redis 7 CI 实测记录
 
-本阶段在此暂停，不自动启动 M5，等待审批指令。
+### 6.1 合并前缺陷拦截与修复记录（诚实追溯）
+在执行 `feature/agent-engine → develop` 合并前核查远端首次 CI 运行（Run `51687778496`，提交 `89ba4dc`）真实日志时，发现并拦截了三项实测覆盖隐患：
+1. `.github/workflows/ci-agent-engine.yml` 错将环境变量命名为 `AGENT_PG16_TEST_APP_URL`，导致 `test_live_pg16_agent_force_rls_and_append_only_triggers` 在首次 CI 中被静默 **`SKIPPED [ 44%]`**。
+2. 原 PG16 测试仅测试 `agent_run_events` 的 `UPDATE`，未采用 `SAVEPOINT` 防止事务中止、未校验 `DELETE` 及 `agent_tool_calls`、且未在真实 PG16 上实测 `EAOPDatabaseCheckpointSaver` 持久化与跨租户 RLS 隔离。
+3. 缺少面向真实 Redis 7 容器的 Lua 原子释放/续租与 TTL 自动过期集成测试。
+
+上述三项已于提交 `3e7ff7c` 全部补齐（Agent Engine 收集用例增至 **18 项**），并经本地与远端 CI 双重实测通过。
+
+### 6.2 `develop` 非快进合并记录
+- **合并命令**：`git merge --no-ff feature/agent-engine`
+- **合并结果**：`feature/agent-engine`（`3e7ff7c`）→ `develop`（`c3cc378`），已推送至 `origin/develop`（`e194809..c3cc378`）与 `origin/feature/agent-engine`（`89ba4dc..3e7ff7c`）。
+- **分支保护核验**：`main` 与 `origin/main` 严格维持于 `11b60cf` 零修改；未执行 `git reset --hard`、`git push --force` 或分支删除。
+
+### 6.3 `develop` 本地全量回归结果（提交 `c3cc378`）
+
+| 回归项 | 状态 | 实测结果与退出码 |
+|---|---|---|
+| `ai/model-gateway`（M3 全量回归） | **PASS** | `30 collected` → **`28 passed, 2 skipped [PG16/Redis7 由 CI 覆盖], 0 failed`**（1.63s，`exit_code=0`） |
+| `ai/agent-engine`（M4 全量回归） | **PASS** | `18 collected` → **`16 passed, 2 skipped [PG16/Redis7 由 CI 覆盖], 0 failed`**（11.73s，`exit_code=0`） |
+| `apps/eaop-console` TypeScript 检查 | **PASS** | `vue-tsc --noEmit` 零错误（`exit_code=0`） |
+| `apps/eaop-console` Vitest | **PASS** | `5 passed (5)` / **`17 passed (17)`**（13.08s，`exit_code=0`） |
+| `apps/eaop-console` Vite 生产构建 | **PASS** | `2352 modules transformed`，`built in 16.16s`（`exit_code=0`） |
+| Alembic 单库共存与升降级 | **PASS** | M3 `0001` + M4 `0002`（upgrade → downgrade → re-upgrade）单库 `19` 表零冲突共存（`exit_code=0`） |
+| 受保护目录与安全扫描 | **PASS** | `apps/reconcilex/`、`apps/iam-admin/`、`platform/iam/`、`shared/iam_sdk/`、`ai/model-gateway/` 零 diff；`SECRET_HITS=0`；`E:\ReconcileX` 原始备份完好 |
+
+### 6.4 GitHub Actions 真实 PG16 + Redis 7 服务容器实测结果（提交 `c3cc378`）
+
+| 流水线与 Run ID | Job ID 与名称 | 真实容器 | 实测数量与结果 | 退出码 |
+|---|---|---|---|---:|
+| **CI - EAOP Agent Engine (M4)**<br/>Run `51703653546` | `159830785033` Live PG16 FORCE RLS, Append-Only Triggers & Coexistence | `postgres:16-bookworm` + `redis:7-alpine` | `PostgresqlImpl` 实测 `0001`+`0002` 共存迁移成功；pytest **`10 passed, 0 skipped, 0 failed`**（8.81s）：含 `test_live_pg16_agent_force_rls_and_append_only_triggers PASSED`（`NOBYPASSRLS` 下实测 `EAOPDatabaseCheckpointSaver` 持久化、双审计表 `UPDATE`/`DELETE` 触发器拦截及跨租户 `FORCE RLS` 零串读）与 `test_live_redis7_lua_lease_ttl_fencing_and_isolation PASSED`（实测 Lua 原子释放/续租、TTL 过期、单调 `fencing_token` 与前缀隔离） | `0` |
+| **CI - EAOP Agent Engine (M4)**<br/>Run `51703653546` | `159830785014` 21-Category Unit, Security & Recovery Suite | Ubuntu Runner | Alembic `0002` 升降级通过；pytest `16 passed, 2 skipped`（9.51s） | `0` |
+| **CI - EAOP Agent Engine (M4)**<br/>Run `51703653546` | `159830784692` EAOP Console TypeScript, Vitest & Build | Ubuntu Runner | `vue-tsc` 0 错、`17 passed`、`built in 7.83s` | `0` |
+| **CI - EAOP Model Gateway (M3)**<br/>Run `51703653443` | `159830786397` Live PG16 FORCE RLS, Append-Only & Redis 7 ACL | `postgres:16-bookworm` + `redis:7-alpine` | pytest **`10 passed, 0 skipped, 0 failed`**（0.83s，M3 真实 PG16 + Redis 7 零回归） | `0` |
+| **CI - EAOP Model Gateway (M3)**<br/>Run `51703653443` | `159830786477` + `159830786929` Unit & Console | Ubuntu Runner | M3 `28 passed, 2 skipped`（1.00s）+ Console `17 passed` / `built in 10.19s` | `0` |
+| **CI - EAOP Console**<br/>Run `51703653681` | `159830784207` TypeScript, Vitest & Production Build | Ubuntu Runner | `vue-tsc` 0 错、`17 passed`、`built in 11.27s` | `0` |
+
+### 6.5 `main` 合并门槛核对与合并申请
+
+| `main` 合并门槛 | 状态 | 说明 |
+|---|---|---|
+| `develop` 全量回归通过 | **PASS** | M3 + M4 + Console + Alembic 全部零失败通过 |
+| M3 与 M4 无回归 | **PASS** | M3 零修改且本地 + CI 实机全量通过 |
+| PG16 / Redis 7 CI 实测通过 | **PASS** | Run `51703653546` 与 `51703653443` 实机容器均 `10 passed, 0 skipped` |
+| Alembic 迁移兼容 | **PASS** | SQLite 与 PG16 实库 `0001`+`0002` 共存零冲突 |
+| 安全扫描与受保护目录 | **PASS** | 零密钥泄露、零受保护目录修改、`E:\ReconcileX` 完好 |
+| Git 工作区干净 | **PASS** | `develop` 洁净、`main` 维持 `11b60cf` 未触碰 |
+| 未测试项透明披露 | **PASS** | Docker 镜像构建、CentOS 部署、真实付费模型调用均显式标注 `NOT TESTED` |
+
+现所有 `main` 合并门槛均已满足，本阶段在此暂停，不自动启动 M5，正式提请审阅并授权执行 **`develop → main`** 非快进合并。
