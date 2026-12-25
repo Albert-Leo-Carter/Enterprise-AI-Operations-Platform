@@ -2,7 +2,7 @@
 
 **项目**：Enterprise AI Operations Platform（EAOP）  
 **验收阶段**：Phase 3 M4（集团统一单 Agent 运行引擎 + EAOP Console Agent Workspace 集成）  
-**合并进度**：`feature/agent-engine`（`3e7ff7c`）已通过 `--no-ff` 合入 `develop`（`c3cc378`）并推送 `origin/develop`；**`main`（`11b60cf`）尚未合并，等待第二阶段授权**  
+**合并进度**：`feature/agent-engine`（`3e7ff7c`）→ `develop`（`c3cc378` / `925d69c`）→ **`main` 非快进合并发布提交 `8b19c5ef9345e47153b50ae48c94809c06141b05` 已推送 `origin/main` 且 `main` 全量 CI 通过**；`develop` 与 `feature/agent-engine` 完整保留  
 **更新日期**：2026-12-25  
 **验收原则**：严格分离「代码实现」「自动化测试（含 CI 实机 PG16/Redis 7）」「本地三服务真实联调」「虚拟机实际部署」四个独立维度；每项使用 `PASS` / `FAIL` / `BLOCKED` / `NOT TESTED` 如实定级，严禁混淆与夸大。
 
@@ -40,7 +40,7 @@
 | 15 | M3 Model Gateway 完整回归 | **PASS** | `git diff -- ai/model-gateway` 为空（零修改）；30 项全量回归 `28 passed, 2 skipped, 0 failed`（1.76s）；M4 侧新增的 M3 `mock` 响应 `[CALL_TOOL:...]` 解析逻辑严格隔离在 `ai/agent-engine/app/clients/model_gateway.py`，未破坏 M3 任何既有能力 |
 | 16 | 本地三服务与浏览器联调 | **PASS（`MOCK_UPSTREAM`）** | 经 `BROWSER_HOST_FACTS` 核验访问源为 `http://127.0.0.1:8092`（无阻塞源）。`Agent Engine (:8096)` 在 `ALLOW_MOCK_GATEWAY_FALLBACK=false` 下发起 4 次真实 HTTP `POST /api/v1/ai/chat/completions 200 OK` 至 `Model Gateway (:8095)`：覆盖常规推理 + 幂等复用 + 低风险工具 + 高风险 HITL 暂停 + SoD 自批拦截（HTTP 409）+ 取消 + 真实 SVG 拓扑 + 8 检查点 + 6 事件 + M3 审计落账（439 Tokens / 0.003165 USD）+ Dashboard 指标 + 子公司 `sub_iso_test` 零越权隔离 |
 | 17 | 安全扫描与受保护目录核查 | **PASS** | 全量扫描 `ai/agent-engine/` 与 `apps/eaop-console/`：真实密钥/测试密码/内网 IP 命中 `0`（仅 `security.py:70` 为防泄露正则字面量）；服务端实时日志零 Token/密钥输出；`BAD_OR_BIG_FILES=0`；`TS_ANY_HITS=0`；`apps/reconcilex/`、`apps/iam-admin/`、`platform/iam/`、`shared/iam_sdk/`、`ai/model-gateway/` 及原备份 `E:\ReconcileX` 零变更 |
-| 18 | Git 同步与合并状态 | **PASS（待批合并）** | 本地与远端 `origin` 指向正确仓库；变更规范提交至 `feature/agent-engine` 并推送远端；严格遵守治理纪律，**未擅自合并 `develop` 与 `main`**，未执行 `git reset --hard` 或 `git push --force`，随本报告正式提出合并申请 |
+| 18 | Git 同步与合并状态 | **PASS** | `feature/agent-engine`（`3e7ff7c`）已 `--no-ff` 合入 `develop`（`c3cc378` / `925d69c`），并经第二阶段授权 `--no-ff` 合入 `main`（合并提交 `8b19c5ef9345e47153b50ae48c94809c06141b05`）并推送 `origin/main`；全程零 `reset --hard`、零 `push --force`，保留全部历史与分支 |
 | 19 | Docker 构建与镜像验证 | **NOT TESTED** | 本地 Windows 未安装 Docker Engine，且 CentOS 虚拟机磁盘 93% 受限禁止镜像构建；`Dockerfile`、`docker-compose.yml` 与 `.dockerignore` 已完成静态审查 |
 | 20 | 未完成事项与后续边界 | **已透明披露** | 见第五节：本地实机 PG16/Redis7 验证（转由 CI 服务容器覆盖）、Docker 构建、虚拟机部署（待磁盘评估授权）、M5 多 Agent 编排（留待 M5），及 2 项实测捕获的 P3 轻微运行提示 |
 
@@ -139,16 +139,29 @@
 | **CI - EAOP Model Gateway (M3)**<br/>Run `51703653443` | `159830786477` + `159830786929` Unit & Console | Ubuntu Runner | M3 `28 passed, 2 skipped`（1.00s）+ Console `17 passed` / `built in 10.19s` | `0` |
 | **CI - EAOP Console**<br/>Run `51703653681` | `159830784207` TypeScript, Vitest & Production Build | Ubuntu Runner | `vue-tsc` 0 错、`17 passed`、`built in 11.27s` | `0` |
 
-### 6.5 `main` 合并门槛核对与合并申请
+### 6.5 第二阶段合并（`develop → main`）与 `main` CI 最终实测记录
 
-| `main` 合并门槛 | 状态 | 说明 |
-|---|---|---|
-| `develop` 全量回归通过 | **PASS** | M3 + M4 + Console + Alembic 全部零失败通过 |
-| M3 与 M4 无回归 | **PASS** | M3 零修改且本地 + CI 实机全量通过 |
-| PG16 / Redis 7 CI 实测通过 | **PASS** | Run `51703653546` 与 `51703653443` 实机容器均 `10 passed, 0 skipped` |
-| Alembic 迁移兼容 | **PASS** | SQLite 与 PG16 实库 `0001`+`0002` 共存零冲突 |
-| 安全扫描与受保护目录 | **PASS** | 零密钥泄露、零受保护目录修改、`E:\ReconcileX` 完好 |
-| Git 工作区干净 | **PASS** | `develop` 洁净、`main` 维持 `11b60cf` 未触碰 |
-| 未测试项透明披露 | **PASS** | Docker 镜像构建、CentOS 部署、真实付费模型调用均显式标注 `NOT TESTED` |
+#### 1. `main` 非快进合并与 GitHub 推送结果
+- **合并命令**：`git checkout main && git merge --no-ff develop`
+- **`main` 合并提交 SHA**：`8b19c5ef9345e47153b50ae48c94809c06141b05`（短 SHA：`8b19c5e`）
+- **GitHub 推送结果**：`git push origin main` 成功（`11b60cf..8b19c5e main -> main`，未使用 `--force`）
+- **历史与分支保护**：`develop` 完整保留于 `925d69c4acd89386106c467adfd5a37801a9f3bd`；`feature/agent-engine` 完整保留于 `3e7ff7cc10cc07be30af3043b79399704aa2e93f`；原始备份 `E:\ReconcileX` 完好；所有受保护业务模块零修改。
 
-现所有 `main` 合并门槛均已满足，本阶段在此暂停，不自动启动 M5，正式提请审阅并授权执行 **`develop → main`** 非快进合并。
+#### 2. `main`（`8b19c5e`）最新 GitHub Actions CI 全量实测结果
+
+| 流水线与 Run ID | Job ID 与名称 | 实测结果 | 退出码 |
+|---|---|---|---:|
+| **CI - EAOP Agent Engine (M4)**<br/>Run `51739866288` | `159948048775` Live PG16 FORCE RLS, Append-Only Triggers & Coexistence | `PostgresqlImpl` 共存迁移 `0001`+`0002` 成功；**`10 passed, 0 skipped, 0 failed`**（8.62s，含 PG16 `FORCE RLS` + 双表触发器 + Checkpoint 持久化与 Redis 7 Lua 租约/TTL 实测） | `0` |
+| **CI - EAOP Agent Engine (M4)**<br/>Run `51739866288` | `159948048842` 21-Category Unit, Security & Recovery Suite | Alembic `0002` 升降级通过；`16 passed, 2 skipped`（13.11s） | `0` |
+| **CI - EAOP Agent Engine (M4)**<br/>Run `51739866288` | `159948048473` EAOP Console TypeScript, Vitest & Production Build | `vue-tsc` 0 错、`5 passed (5)` / `17 passed (17)`、`built in 9.84s` | `0` |
+| **CI - EAOP Model Gateway (M3)**<br/>Run `51739866217` | `159948048248` Live PG16 FORCE RLS, Append-Only & Redis 7 ACL | **`10 passed, 0 skipped, 0 failed`**（0.58s，M3 零回归） | `0` |
+| **CI - EAOP Model Gateway (M3)**<br/>Run `51739866217` | `159948048553` + `159948048507` Unit & Console | M3 `28 passed, 2 skipped`（0.87s）+ Console `17 passed` / `built in 8.26s` | `0` |
+| **CI - EAOP Console**<br/>Run `51739866233` | `159948048257` TypeScript, Vitest & Production Build | `vue-tsc` 0 错、`17 passed`、`built in 7.34s` | `0` |
+
+#### 3. 生产部署未完成事项与剩余风险（再次如实申明）
+- **Docker 应用镜像构建**：**`NOT TESTED`**（本地无 Docker Engine，虚拟机磁盘 93% 受限禁止构建）。
+- **CentOS 虚拟机实际部署**：**`NOT TESTED`**（未触碰虚拟机、生产数据库、现有容器及数据卷，待独立磁盘评估与部署授权）。
+- **真实付费大模型上游**：**`NOT TESTED`**（本地联调为 `MOCK_UPSTREAM`，零未授权模型费用）。
+- **剩余风险**：① 外部未实现 `X-Idempotency-Key` 的非幂等第三方写接口在响应入库前崩溃存在固有分布式重复写风险（已由高风险强制 HITL + SoD 缓解）；② LangGraph 1.3.4 `AgentRunStatus` 未来版本 msgpack 严格模式提示与前端 1 条良性 `ResizeObserver` 提示留作 P3 改进项。
+
+**Phase 3 M4 至此正式封版收官，严格暂停，不自动启动 M5。**
