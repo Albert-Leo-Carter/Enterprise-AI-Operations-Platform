@@ -7,8 +7,8 @@ name: eaop-model-gateway
 services:
   eaop-ai-api:
     build:
-      context: .
-      dockerfile: Dockerfile
+      context: ../..
+      dockerfile: ai/model-gateway/Dockerfile
     container_name: eaop-ai-api
     restart: unless-stopped
     mem_limit: 512m

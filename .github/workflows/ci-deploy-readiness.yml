@@ -1,0 +1,191 @@
+name: CI - EAOP M3/M4/Console Deployment Readiness
+
+on:
+  push:
+    branches: [main, develop, "feature/m3-m4-console-vm-deploy"]
+    paths:
+      - ".dockerignore"
+      - "ai/model-gateway/**"
+      - "ai/agent-engine/**"
+      - "apps/eaop-console/**"
+      - "shared/iam_sdk/**"
+      - ".github/workflows/ci-deploy-readiness.yml"
+  pull_request:
+    branches: [main, develop]
+    paths:
+      - ".dockerignore"
+      - "ai/model-gateway/**"
+      - "ai/agent-engine/**"
+      - "apps/eaop-console/**"
+      - "shared/iam_sdk/**"
+
+jobs:
+  docker-build-and-nginx-verify:
+    name: Docker Build (M3 + M4 + Console), Non-Root & Nginx Proxy/403 Verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build & verify M3 Model Gateway Docker image (shared/iam_sdk + non-root + zero .env)
+        run: |
+          docker build -f ai/model-gateway/Dockerfile -t eaop-ai-api:ci .
+          docker run --rm eaop-ai-api:ci sh -c '
+            set -e
+            test "$(whoami)" = "appuser"
+            test ! -f /app/.env
+            python -c "import eaop_iam_sdk, app.main; print(\"M3_CONTAINER_IMPORT_OK\", app.main.app.title)"
+          '
+
+      - name: Build & verify M4 Agent Engine Docker image (python:3.12-slim-bookworm + shared/iam_sdk + non-root)
+        run: |
+          docker build -f ai/agent-engine/Dockerfile -t eaop-agent-api:ci .
+          docker run --rm eaop-agent-api:ci sh -c '
+            set -e
+            test "$(whoami)" = "appuser"
+            test ! -f /app/.env
+            python -c "import eaop_iam_sdk, langgraph, app.main; print(\"M4_CONTAINER_IMPORT_OK\", app.main.app.title)"
+          '
+
+      - name: Build & verify EAOP Console Docker image, nginx -t & live 403/proxy/SSE routing
+        run: |
+          docker build -f apps/eaop-console/Dockerfile -t eaop-console:ci apps/eaop-console
+          docker run --rm eaop-console:ci nginx -t
+          cat <<'PY' > /tmp/eaop_stub.py
+          import json
+          import sys
+          from http.server import BaseHTTPRequestHandler, HTTPServer
+
+          SVC = sys.argv[1]
+          PORT = int(sys.argv[2])
+
+          class Handler(BaseHTTPRequestHandler):
+              def do_GET(self):
+                  if self.path == "/sse-probe":
+                      self.send_response(200)
+                      self.send_header("Content-Type", "text/event-stream")
+                      self.send_header("Cache-Control", "no-cache")
+                      self.end_headers()
+                      self.wfile.write(f"event: message_start\ndata: {{\"svc\":\"{SVC}\"}}\n\n".encode())
+                      self.wfile.flush()
+                      return
+                  body = json.dumps({
+                      "svc": SVC,
+                      "path": self.path,
+                      "auth": self.headers.get("Authorization", ""),
+                      "trace": self.headers.get("X-Trace-Id", ""),
+                      "app_id": self.headers.get("X-EAOP-App-Id", ""),
+                  }).encode()
+                  self.send_response(200)
+                  self.send_header("Content-Type", "application/json")
+                  self.end_headers()
+                  self.wfile.write(body)
+
+              def log_message(self, format, *args):
+                  pass
+
+          HTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
+          PY
+          docker network create eaop_ci_proxy_net
+          docker run -d --name eaop-iam-api --network eaop_ci_proxy_net -v /tmp/eaop_stub.py:/stub.py:ro python:3.12-slim-bookworm python /stub.py iam 8090
+          docker run -d --name eaop-ai-api --network eaop_ci_proxy_net -v /tmp/eaop_stub.py:/stub.py:ro python:3.12-slim-bookworm python /stub.py model-gateway 8095
+          docker run -d --name eaop-agent-api --network eaop_ci_proxy_net -v /tmp/eaop_stub.py:/stub.py:ro python:3.12-slim-bookworm python /stub.py agent-engine 8096
+          docker run -d --name eaop-console-test --network eaop_ci_proxy_net -p 127.0.0.1:18092:80 eaop-console:ci
+          sleep 2
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18092/healthz)" = "200"
+          for blocked in \
+            /metrics /internal/probe \
+            /iam-api/metrics /iam-api/internal/probe /iam-api/api/v1/internal/authz \
+            /ai-api/metrics /ai-api/internal/probe /ai-api/api/v1/internal/check \
+            /agent-api/metrics /agent-api/internal/probe /agent-api/api/v1/internal/check; do
+            code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18092${blocked})"
+            echo "BLOCKED_CHECK ${blocked} -> ${code}"
+            test "${code}" = "403"
+          done
+          curl -sf -H "Authorization: Bearer ci-test-jwt" -H "X-Trace-Id: tr-iam-1" -H "X-EAOP-App-Id: eaop_console" "http://127.0.0.1:18092/iam-api/health/ready?probe=1" | grep -F '"svc": "iam"' | grep -F '/health/ready?probe=1' | grep -F 'ci-test-jwt' | grep -F 'tr-iam-1' | grep -F 'eaop_console'
+          curl -sf -H "Authorization: Bearer ci-test-jwt" -H "X-Trace-Id: tr-ai-1" -H "X-EAOP-App-Id: eaop_console" "http://127.0.0.1:18092/ai-api/health/ready?probe=2" | grep -F '"svc": "model-gateway"' | grep -F '/health/ready?probe=2' | grep -F 'ci-test-jwt' | grep -F 'tr-ai-1' | grep -F 'eaop_console'
+          curl -sf -H "Authorization: Bearer ci-test-jwt" -H "X-Trace-Id: tr-agt-1" -H "X-EAOP-App-Id: eaop_console" "http://127.0.0.1:18092/agent-api/health/ready?probe=3" | grep -F '"svc": "agent-engine"' | grep -F '/health/ready?probe=3' | grep -F 'ci-test-jwt' | grep -F 'tr-agt-1' | grep -F 'eaop_console'
+          curl -sfN http://127.0.0.1:18092/ai-api/sse-probe | grep -F 'event: message_start'
+          curl -sfN http://127.0.0.1:18092/agent-api/sse-probe | grep -F 'event: message_start'
+          echo "ALL_NGINX_PROXY_SSE_AND_403_CHECKS_PASSED"
+          docker rm -f eaop-console-test eaop-iam-api eaop-ai-api eaop-agent-api
+          docker network rm eaop_ci_proxy_net
+
+  live-pg16-redis7-full-regression:
+    name: Full M3 + M4 Regression on Live PG16 & Redis 7
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-bookworm
+        env:
+          POSTGRES_DB: eaop_ai
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_super_password_123
+        ports:
+          - 5436:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6383:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install M3 & M4 dependencies
+        run: |
+          pip install -r ai/model-gateway/requirements.txt
+          pip install -r ai/agent-engine/requirements.txt
+      - name: Provision eaop_ai NOBYPASSRLS roles & migrate 0001 + 0002
+        env:
+          PGPASSWORD: ci_super_password_123
+          MIGRATION_DATABASE_URL: postgresql+psycopg://eaop_ai_owner:ci_owner_pwd_123@127.0.0.1:5436/eaop_ai
+        run: |
+          psql -h 127.0.0.1 -p 5436 -U postgres -d eaop_ai -c "CREATE ROLE eaop_ai_owner LOGIN PASSWORD 'ci_owner_pwd_123' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;"
+          psql -h 127.0.0.1 -p 5436 -U postgres -d eaop_ai -c "CREATE ROLE eaop_ai_app LOGIN PASSWORD 'ci_app_pwd_123' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;"
+          psql -h 127.0.0.1 -p 5436 -U postgres -d eaop_ai -c "GRANT CREATE, USAGE ON SCHEMA public TO eaop_ai_owner; ALTER SCHEMA public OWNER TO eaop_ai_owner; GRANT USAGE ON SCHEMA public TO eaop_ai_app;"
+          (cd ai/model-gateway && alembic upgrade head)
+          (cd ai/agent-engine && alembic upgrade head)
+          psql -h 127.0.0.1 -p 5436 -U postgres -d eaop_ai -c "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO eaop_ai_app;"
+      - name: Run full M3 Model Gateway suite (live PG16 + live Redis 7, 0 skipped)
+        working-directory: ai/model-gateway
+        env:
+          AI_PG16_TEST_APP_URL: postgresql+asyncpg://eaop_ai_app:ci_app_pwd_123@127.0.0.1:5436/eaop_ai
+          AI_REDIS7_TEST_URL: redis://127.0.0.1:6383/1
+        run: pytest -v -rs
+      - name: Run full M4 Agent Engine suite (live PG16 + live Redis 7, 0 skipped)
+        working-directory: ai/agent-engine
+        env:
+          AI_PG16_TEST_APP_URL: postgresql+asyncpg://eaop_ai_app:ci_app_pwd_123@127.0.0.1:5436/eaop_ai
+          AI_REDIS7_TEST_URL: redis://127.0.0.1:6383/2
+        run: pytest -v -rs
+
+  console-regression:
+    name: EAOP Console TypeScript, Vitest & Vite Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: apps/eaop-console
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: apps/eaop-console/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run test
+      - run: npm run build
