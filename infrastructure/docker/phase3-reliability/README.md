@@ -1,0 +1,5 @@
+# EAOP Phase 3.5 C2 — Docker Reliability & Rollback Artifacts
+
+- `docker-compose.phase3.hardened.yml`: Production-hardened unified 3-service Compose blueprint (`eaop-ai-api`, `eaop-agent-api`, `eaop-console`) with unified `json-file` log rotation (`max-size: 10m`, `max-file: 5`), versioned image variables, non-root execution, `cap_drop: [ALL]`, `no-new-privileges:true`, CPU/memory caps, and healthchecks. Do NOT apply to live VM without explicit maintenance-window approval.
+- `infrastructure/scripts/rollback_phase3.sh`: Hardened non-destructive rollback script supporting pre-flight validation, container ID / Image SHA audit snapshots, single-service and full-stack versioned rollback, emergency stop-only mode, and post-rollback health verification. NEVER uses `down -v` or deletes images/volumes/networks/databases.
+- `docker-compose.c2-test.yml`, `console-c2-nginx.conf`, `c2_mock_iam.py`: Completely isolated C2 verification stack (`eaop-c2-test`, `eaop_c2_test_net`, `eaop_c2_pg_data`, `eaop_c2_redis_data`, loopback-only ports) reusing cached images with zero live impact.

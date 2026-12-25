@@ -1,6 +1,6 @@
 # Independent deployment template for EAOP Model Gateway (127.0.0.1:8095).
 # Reuses existing `eaop-iam-postgres` (dedicated `eaop_ai` DB), `eaop-iam-redis` (DB 1 + ACL), and `eaop_iam_net`.
-# Per M3 VM disk rules, do NOT run on the 93%-full VM until disk evaluation and separate authorization.
+# Phase 3.5 C2 Hardened: json-file log rotation (10m x 5), healthcheck, CPU/memory limits, non-root & cap_drop ALL.
 
 name: eaop-model-gateway
 
@@ -9,13 +9,31 @@ services:
     build:
       context: ../..
       dockerfile: ai/model-gateway/Dockerfile
+    image: ${AI_API_IMAGE:-eaop-ai-api:phase3-95cfcca}
     container_name: eaop-ai-api
     restart: unless-stopped
+    user: "10001:10001"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     mem_limit: 512m
+    cpus: 1.0
     env_file:
       - .env
     ports:
       - "127.0.0.1:8095:8095"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; r=urllib.request.urlopen('http://127.0.0.1:8095/health/ready', timeout=3); assert r.status==200\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
     networks:
       - eaop_iam_net
 
