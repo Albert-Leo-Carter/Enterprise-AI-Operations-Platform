@@ -278,6 +278,8 @@ log() {
 }
 
 START_EPOCH="$(date +%s)"
+PG_VERSIONS_CSV=""
+TOTAL_ARTIFACT_BYTES=0
 log "START pg16_backup mode=${MODE} instances=${UNIQUE_INSTANCES[*]} targets=${TARGET_PAIRS[*]} free_mb=${FREE_MB}"
 
 write_manifest() {
@@ -297,6 +299,8 @@ write_manifest() {
   "backup_dir": "${RUN_DIR}",
   "instances": "$(printf '%s,' "${UNIQUE_INSTANCES[@]}" | sed 's/,$//')",
   "targets": "$(printf '%s,' "${TARGET_PAIRS[@]}" | sed 's/,$//')",
+  "pg_versions": "${PG_VERSIONS_CSV:-unknown}",
+  "total_artifact_bytes": ${TOTAL_ARTIFACT_BYTES},
   "role_passwords_included": $([ "$INCLUDE_ROLE_PASSWORDS" = "1" ] && echo "true" || echo "false")
 }
 EOF
@@ -304,7 +308,7 @@ EOF
 }
 
 # ---------------------------------------------------------------------------
-# Step 1: Verify connectivity & PostgreSQL readiness on every target instance
+# Step 1: Verify connectivity, readiness & PostgreSQL version on every target instance
 # ---------------------------------------------------------------------------
 command -v docker >/dev/null 2>&1 || { log "ERROR: docker CLI not found"; write_manifest "FAILED" 13; exit 13; }
 
@@ -315,6 +319,10 @@ for inst in "${UNIQUE_INSTANCES[@]}"; do
     write_manifest "FAILED" 13
     exit 13
   fi
+  inst_ver="$(docker exec "$inst" sh -c 'PGPASSWORD="${POSTGRES_PASSWORD:-}" psql -U "${POSTGRES_USER:-postgres}" -d postgres -Atc "SHOW server_version;"' 2>/dev/null | head -n 1 | tr -d '\r\n"' || true)"
+  [ -n "$inst_ver" ] || inst_ver="unknown"
+  PG_VERSIONS_CSV="${PG_VERSIONS_CSV:+${PG_VERSIONS_CSV},}${inst}=${inst_ver}"
+  log "Instance '${inst}' PostgreSQL version: ${inst_ver}"
 done
 
 # ---------------------------------------------------------------------------
@@ -343,7 +351,9 @@ for inst in "${UNIQUE_INSTANCES[@]}"; do
   fi
   chmod 600 "$glob_path" 2>/dev/null || true
   ARTIFACTS+=("$glob_file")
-  log "OK global roles '${glob_file}' bytes=$(wc -c < "$glob_path")"
+  glob_bytes="$(wc -c < "$glob_path" | tr -d ' ')"
+  TOTAL_ARTIFACT_BYTES=$((TOTAL_ARTIFACT_BYTES + glob_bytes))
+  log "OK global roles '${glob_file}' bytes=${glob_bytes}"
 done
 
 # ---------------------------------------------------------------------------
@@ -368,7 +378,9 @@ for pair in "${TARGET_PAIRS[@]}"; do
   fi
   chmod 600 "$dump_path" 2>/dev/null || true
   ARTIFACTS+=("$dump_file")
-  log "OK dump '${dump_file}' bytes=$(wc -c < "$dump_path")"
+  dump_bytes="$(wc -c < "$dump_path" | tr -d ' ')"
+  TOTAL_ARTIFACT_BYTES=$((TOTAL_ARTIFACT_BYTES + dump_bytes))
+  log "OK dump '${dump_file}' bytes=${dump_bytes}"
 done
 
 # ---------------------------------------------------------------------------

@@ -28,6 +28,7 @@ TARGET_DB=""
 SOURCE_DB=""
 EXPECTED_PG_MAJOR=16
 VERIFY_ONLY=0
+VERIFY_IMAGE="postgres:16-bookworm"
 REPORT_FILE=""
 STRICT_PERMS=1
 
@@ -36,6 +37,7 @@ usage() {
 Usage: pg16_restore_verify.sh [OPTIONS]
   --backup-dir <path>               Backup directory produced by pg16_backup.sh (REQUIRED)
   --verify-only                     Verify files, permissions, SHA256, PGDMP format, globals, and pg_restore --list only
+  --verify-image <image>            Offline PG client image for --verify-only when host pg_restore is absent (default: postgres:16-bookworm)
   --target-container <name>         Isolated target PG16 container (MUST match eaop-c3-* or eaop-restore-*)
   --target-db <name>                Isolated target DB name (MUST match eaop_c3_* or *_restore_* or *_verify_*)
   --source-db <name>                Source DB name inside backup dir (optional if single .dump exists)
@@ -49,6 +51,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --backup-dir) BACKUP_DIR="$2"; shift 2 ;;
     --verify-only) VERIFY_ONLY=1; shift 1 ;;
+    --verify-image) VERIFY_IMAGE="$2"; shift 2 ;;
     --target-container) TARGET_CONTAINER="$2"; shift 2 ;;
     --target-db) TARGET_DB="$2"; shift 2 ;;
     --source-db) SOURCE_DB="$2"; shift 2 ;;
@@ -68,6 +71,11 @@ fi
 
 if ! [[ "$EXPECTED_PG_MAJOR" =~ ^[0-9]+$ ]]; then
   echo "ERROR: --expected-pg-major must be an integer" >&2
+  exit 2
+fi
+
+if ! [[ "$VERIFY_IMAGE" =~ ^[a-zA-Z0-9._:/@-]+$ ]]; then
+  echo "ERROR: Invalid --verify-image identifier: $VERIFY_IMAGE" >&2
   exit 2
 fi
 
@@ -244,7 +252,7 @@ if ! grep -Eq '^(CREATE ROLE|ALTER ROLE)' "$GLOBALS_PATH"; then
 fi
 
 # ---------------------------------------------------------------------------
-# Step 4: Verify readability via `pg_restore --list`
+# Step 4: Verify readability via `pg_restore --list` & check dump PG major header
 # ---------------------------------------------------------------------------
 echo "[3/6] Verifying backup TOC readability via pg_restore --list..."
 TOC_OUTPUT=""
@@ -260,8 +268,15 @@ elif [ -n "$TARGET_CONTAINER" ] && command -v docker >/dev/null 2>&1; then
     write_report "FAILED_TOC" 21 true true true 0 "unknown"
     exit 21
   fi
+elif [ "$VERIFY_ONLY" = "1" ] && command -v docker >/dev/null 2>&1; then
+  # Offline fallback when host lacks pg_restore CLI: strictly -i + --network none + --tmpfs to avoid orphan volumes
+  if ! TOC_OUTPUT="$(docker run --rm -i --network none --tmpfs /var/lib/postgresql/data --entrypoint pg_restore "$VERIFY_IMAGE" --list < "$DUMP_PATH" 2>&1)"; then
+    echo "ERROR: Offline pg_restore --list via image '$VERIFY_IMAGE' failed: $TOC_OUTPUT" >&2
+    write_report "FAILED_TOC" 21 true true true 0 "unknown"
+    exit 21
+  fi
 else
-  echo "ERROR: pg_restore CLI not found and no isolated --target-container provided for TOC listing" >&2
+  echo "ERROR: pg_restore CLI not found and no Docker/isolated --target-container available for TOC listing" >&2
   write_report "FAILED_TOC" 21 true true true 0 "unknown"
   exit 21
 fi
@@ -274,9 +289,16 @@ if [ "${TOC_ENTRIES:-0}" -lt 1 ]; then
 fi
 echo "  Verified TOC entries: $TOC_ENTRIES"
 
+DUMP_PG_MAJOR="$(printf '%s\n' "$TOC_OUTPUT" | sed -n 's/^;[[:space:]]*Dumped from database version:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n 1 || true)"
+if [ -n "$DUMP_PG_MAJOR" ] && [ "$DUMP_PG_MAJOR" != "$EXPECTED_PG_MAJOR" ]; then
+  echo "ERROR: Backup dump PostgreSQL major version mismatch: dump=${DUMP_PG_MAJOR}, expected=${EXPECTED_PG_MAJOR}" >&2
+  write_report "FAILED_VERSION" 22 true true true "$TOC_ENTRIES" "$DUMP_PG_MAJOR"
+  exit 22
+fi
+
 if [ "$VERIFY_ONLY" = "1" ]; then
-  write_report "VERIFIED_ONLY" 0 true true true "$TOC_ENTRIES" "n/a"
-  echo "RESTORE_VERIFY_ONLY=PASS toc_entries=${TOC_ENTRIES} report=${REPORT_OUT}"
+  write_report "VERIFIED_ONLY" 0 true true true "$TOC_ENTRIES" "${DUMP_PG_MAJOR:-n/a}"
+  echo "RESTORE_VERIFY_ONLY=PASS toc_entries=${TOC_ENTRIES} dump_pg_major=${DUMP_PG_MAJOR:-n/a} report=${REPORT_OUT}"
   exit 0
 fi
 

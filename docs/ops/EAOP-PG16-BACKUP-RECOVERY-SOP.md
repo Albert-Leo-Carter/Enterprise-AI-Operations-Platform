@@ -59,7 +59,7 @@ bash infrastructure/scripts/pg16_backup.sh \
 <output-dir>/pg16_backup_<mode>_<YYYYMMDDTHHMMSSZ>_<pid>/
 ├── .eaop_managed_backup        # 受控标记文件（保留策略仅识别带此标记的新目录）
 ├── backup.log                  # 脱敏执行日志（chmod 600，不含任何口令）
-├── manifest.json               # 实例、库、文件大小、耗时、退出码元数据（chmod 600）
+├── manifest.json               # 实例、库、PG 版本（pg_versions）、总字节数（total_artifact_bytes）、耗时与退出码（chmod 600）
 ├── globals_<instance>.sql      # 实例全局角色定义（chmod 600）
 ├── <instance>__<db>.dump       # pg_dump -Fc 自定义压缩格式（chmod 600）
 └── SHA256SUMS                  # 全部产物 SHA-256 校验清单（chmod 600）
@@ -81,10 +81,14 @@ bash infrastructure/scripts/pg16_backup.sh \
 ### 2.2 标准验证与恢复命令
 
 ```bash
-# 1. 仅离线完整性验证（不触发恢复：校验目录权限、SHA256、PGDMP 魔数、pg_restore --list、全局角色 SQL）
+# 1. 仅离线完整性验证（不触发恢复：校验目录权限、SHA256、PGDMP 魔数、Dump PG 主版本、pg_restore --list、全局角色 SQL）
+#    注：宿主机未安装原生 pg_restore CLI 时，自动回退至严格离线容器（--network none --tmpfs）使用 --verify-image（默认 postgres:16-bookworm）读取 TOC
 bash infrastructure/scripts/pg16_restore_verify.sh \
-  --backup-dir /tmp/eaop-c3-backups/pg16_backup_isolated_20261226T020000Z_12345 \
-  --verify-only
+  --backup-dir /tmp/eaop-c3-backups/pg16_backup_isolated_20261226T031857Z_34682 \
+  --verify-only \
+  --source-db eaop_ai \
+  --expected-pg-major 16 \
+  --verify-image postgres:16-bookworm
 
 # 2. 完整隔离恢复演练（先核验后在独立隔离 PG16 容器执行角色 + 数据库恢复，输出耗时与验证报告）
 bash infrastructure/scripts/pg16_restore_verify.sh \
@@ -140,11 +144,17 @@ bash infrastructure/scripts/pg16_restore_verify.sh \
 
 ---
 
-## 五、后续 C3-03 执行计划（待 C3-02 验收后另行授权）
+## 五、物理基础备份（`pg_basebackup`）实操要点与 C3-03/C3-04 衔接
 
-C3-02 审阅通过并获批进入 **C3-03** 后，将按以下受控步骤执行真实隔离验证：
-1. 在 CentOS 虚拟机建立独立隔离源 PG16 容器 `eaop-c3-pg-src`（独立网络 `eaop_c3_test_net`、独立卷 `eaop_c3_pg_src_data`、仅绑定 `127.0.0.1:15434`）。
-2. 在 `eaop-c3-pg-src` 中通过仓库正式 Alembic 迁移脚本初始化同构三库（`eaop_iam`、`eaop_ai`、`reconcilex`）与 `NOBYPASSRLS` 角色、FORCE RLS、Append-Only 触发器，并注入确定性合成测试数据（含多租户、M3 模型与调用账单、M4 Agent Run/Checkpoint/Tool Call 收据）。
-3. 执行 `infrastructure/scripts/pg16_backup.sh --mode isolated --instance eaop-c3-pg-src --database all`，记录真实退出码、文件大小、耗时与 `SHA256SUMS`。
-4. 执行 `pg16_restore_verify.sh --verify-only` 验证全局角色、Schema、行数、索引/约束、RLS 策略与 `pg_restore --list` 可读性，并执行敏感信息泄露扫描（确认零明文私钥/口令暴露，且绝不将任何备份文件提交 Git 或上传公网）。
-5. 为 C3-04（独立目标 PG16 完整恢复演练）移交经校验的测试备份集。
+### 5.1 隔离网络执行 `pg_basebackup` 的前置条件（C3-03 实机验证沉淀）
+
+1. **最小权限复制账号**：须创建专用角色（`REPLICATION LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS`），严禁复用业务应用账号或超级用户执行常规物理备份。
+2. **`pg_hba.conf` 复制网段规则**：`postgres:16-bookworm` 默认仅允许回环（`127.0.0.1/32`、`::1/128`）复制连接；通过 Docker 内部网络发起 `pg_basebackup` 前，须在目标实例仅针对复制账号与同网段追加 `host replication <repl_user> samenet scram-sha-256` 并执行 `SELECT pg_reload_conf();`（免重启；生产环境须在审批维护窗口执行）。
+3. **无匿名卷泄漏调用模板**：由于 `postgres:16-bookworm` 镜像声明了 `VOLUME /var/lib/postgresql/data`，所有临时客户端 `docker run --rm` 调用（含 `pg_basebackup`、`pg_verifybackup` 与离线 `pg_restore --list`）**必须**显式附加 `--tmpfs /var/lib/postgresql/data` 与 `-u "$(id -u):$(id -g)"`。
+4. **物理备份后必须运行 `pg_verifybackup`**：使用 `-Fp -X stream --checkpoint=fast --manifest-checksums=SHA256` 导出后，立即在 `--network none` 离线容器中运行 `pg_verifybackup` 验证全部数据文件 SHA256 清单，确认输出 `backup successfully verified`（退出码 `0`）后再压缩归档并生成 `SHA256SUMS`。
+5. **与 PITR 的明确边界**：`pg_basebackup -X stream` 仅构成单点崩溃一致物理基础备份，**不等于**连续 WAL 归档与任意时间点恢复（PITR）。
+
+### 5.2 C3-03 完成状态与 C3-04 演练移交
+
+- **C3-03 已验收通过（2026-12-26）**：已完成隔离 PG16 源环境（`infrastructure/compose/docker-compose.c3-pg-test.yml`）、三库同构 Alembic 初始化与全合成数据基线、单库/三库/全局角色逻辑备份、真实 `pg_basebackup` + `pg_verifybackup`、副本负向破坏与权限拦截、12 类脱敏扫描、脚本真实环境修复与 38 项 Mock 回归、以及隔离资源精确清理与现网零扰动核验（详见 `docs/audit/EAOP-PHASE35-C3-03-ACCEPTANCE.md`）。
+- **C3-04 移交输入（待人工授权后启动）**：虚拟机受控非 Git 归档目录 `/home/reconcilex_ops/eaop-c3-03-archive/`（总计 `8.0 MB`，权限 `0700`）已保留经校验的基线 JSON（`baseline_c3_03.json`）、全量三库逻辑备份（`logical_backups_post_fix/pg16_backup_isolated_20261226T031857Z_34682/`）与物理基础备份（`physical_basebackup_20261226T031000Z/`），可直接用于后续 **C3-04 独立目标 PG16 完整恢复与 8 项业务安全门禁演练**。

@@ -107,8 +107,9 @@ if [ "${MOCK_PG_RESTORE_LIST_RC:-0}" != "0" ]; then
   echo "pg_restore: error: input file appears to be corrupted" >&2
   exit "${MOCK_PG_RESTORE_LIST_RC}"
 fi
-cat <<'TOC'
+cat <<TOC
 ; Archive created at 2026-12-26 02:00:00 UTC
+;     Dumped from database version: ${MOCK_DUMP_PG_VER:-16.16 (Debian 16.16-1.pgdg12+1)}
 1; 1259 16385 TABLE public iam_users eaop_iam_owner
 2; 1259 16386 TABLE public ai_model_providers eaop_ai_owner
 3; 1259 16387 TABLE public alembic_version eaop_ai_owner
@@ -123,6 +124,24 @@ exit 0
             """#!/usr/bin/env bash
 printf '%s\n' "$*" >> "${MOCK_CALLS_LOG}"
 subcmd="${1:-}"
+if [ "$subcmd" = "run" ]; then
+  full_args="$*"
+  if [[ "$full_args" == *"pg_restore"* ]] && [[ "$full_args" == *"--list"* ]]; then
+    cat >/dev/null
+    if [ "${MOCK_PG_RESTORE_LIST_RC:-0}" != "0" ]; then
+      echo "pg_restore: error: simulated offline list failure" >&2
+      exit "${MOCK_PG_RESTORE_LIST_RC}"
+    fi
+    cat <<TOC
+; Archive created at 2026-12-26 02:00:00 UTC
+;     Dumped from database version: ${MOCK_DUMP_PG_VER:-16.16 (Debian 16.16-1.pgdg12+1)}
+1; 1259 16385 TABLE public iam_users eaop_iam_owner
+2; 1259 16386 TABLE public ai_model_providers eaop_ai_owner
+TOC
+    exit 0
+  fi
+  exit 0
+fi
 if [ "$subcmd" != "exec" ]; then
   exit 0
 fi
@@ -165,6 +184,11 @@ fi
 
 if [[ "$full_args" == *"SHOW server_version_num"* ]]; then
   echo "${MOCK_PG_VERSION_NUM:-160016}"
+  exit 0
+fi
+
+if [[ "$full_args" == *"SHOW server_version;"* ]]; then
+  echo "${MOCK_PG_SERVER_VERSION:-16.16 (Debian 16.16-1.pgdg12+1)}"
   exit 0
 fi
 
@@ -649,3 +673,71 @@ def test_14_restore_hard_blocks_all_production_targets(
     assert "STRICTLY REFUSED" in r.stderr or "must be an isolated" in r.stderr or "must use isolated naming" in r.stderr
     # Crucial proof: ZERO docker invocations happened!
     assert mock.docker_calls() == []
+
+
+# ---------------------------------------------------------------------------
+# 15. C3-03-07 Regression: manifest.json records PG version & total artifact bytes
+# ---------------------------------------------------------------------------
+def test_15_backup_manifest_records_pg_version_and_artifact_bytes(tmp_path: Path) -> None:
+    mock = MockEnv(tmp_path)
+    out_dir = tmp_path / "bak"
+    out_dir.mkdir()
+    r = mock.run_script(
+        BACKUP_SCRIPT,
+        ["--mode", "isolated", "--instance", "eaop-c3-pg-src", "--database", "eaop_iam", "--output-dir", _to_posix(out_dir)],
+    )
+    assert r.returncode == 0, r.stderr
+    bdir = _extract_backup_dir(r.stdout)
+    manifest = json.loads((bdir / "manifest.json").read_text(encoding="utf-8"))
+    assert "eaop-c3-pg-src=16.16" in manifest["pg_versions"]
+    assert isinstance(manifest["total_artifact_bytes"], int) and manifest["total_artifact_bytes"] > 0
+
+
+# ---------------------------------------------------------------------------
+# 16. C3-03-07 Regression: offline Docker image fallback when host lacks pg_restore CLI
+# ---------------------------------------------------------------------------
+def test_16_verify_only_offline_docker_fallback_without_host_pg_restore(tmp_path: Path) -> None:
+    mock = MockEnv(tmp_path)
+    out_dir = tmp_path / "bak"
+    out_dir.mkdir()
+    r_ok = mock.run_script(
+        BACKUP_SCRIPT,
+        ["--mode", "isolated", "--instance", "eaop-c3-pg-src", "--database", "eaop_ai", "--output-dir", _to_posix(out_dir)],
+    )
+    assert r_ok.returncode == 0
+    bdir = _extract_backup_dir(r_ok.stdout)
+
+    # Remove host pg_restore shim to simulate CentOS host without bare PostgreSQL client packages
+    (mock.mock_bin / "pg_restore").unlink()
+    r_vo = mock.run_script(RESTORE_SCRIPT, ["--backup-dir", _to_posix(bdir), "--verify-only"])
+    assert r_vo.returncode == 0, r_vo.stderr
+    assert "RESTORE_VERIFY_ONLY=PASS" in r_vo.stdout
+    report = json.loads((bdir / "restore_verify_report.json").read_text(encoding="utf-8"))
+    assert report["pg_major_version"] == "16"
+    # Verify offline docker run used -i, --network none, and --tmpfs (stdin attached, zero DB contact, zero orphan volumes)
+    run_calls = [c for c in mock.docker_calls() if c.startswith("run ")]
+    assert any(" -i " in f" {c} " and "--network none" in c and "--tmpfs /var/lib/postgresql/data" in c for c in run_calls)
+
+
+# ---------------------------------------------------------------------------
+# 17. C3-03-07 Regression: --verify-only enforces dump PG major version compatibility
+# ---------------------------------------------------------------------------
+def test_17_verify_only_rejects_dump_pg_major_version_mismatch(tmp_path: Path) -> None:
+    mock = MockEnv(tmp_path)
+    out_dir = tmp_path / "bak"
+    out_dir.mkdir()
+    r_ok = mock.run_script(
+        BACKUP_SCRIPT,
+        ["--mode", "isolated", "--instance", "eaop-c3-pg-src", "--database", "eaop_ai", "--output-dir", _to_posix(out_dir)],
+    )
+    assert r_ok.returncode == 0
+    bdir = _extract_backup_dir(r_ok.stdout)
+
+    r_bad = mock.run_script(
+        RESTORE_SCRIPT,
+        ["--backup-dir", _to_posix(bdir), "--verify-only", "--expected-pg-major", "16"],
+        extra_env={"MOCK_DUMP_PG_VER": "15.8 (Debian 15.8-1)"},
+    )
+    assert r_bad.returncode == 22
+    report = json.loads((bdir / "restore_verify_report.json").read_text(encoding="utf-8"))
+    assert report["status"] == "FAILED_VERSION" and report["pg_major_version"] == "15"
