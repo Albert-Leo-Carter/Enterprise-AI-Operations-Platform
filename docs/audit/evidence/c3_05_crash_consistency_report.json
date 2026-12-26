@@ -1,0 +1,60 @@
+{
+  "verified_utc": "2026-12-26T09:24:38Z",
+  "target_container": "eaop-c3-pg-crash",
+  "pg_version": "16.16 (Debian 16.16-1.pgdg12+1)",
+  "crash_scenarios_executed": [
+    "scenario_a_docker_kill_sigkill_exit_137",
+    "scenario_b_internal_backend_sigkill_inplace_recovery",
+    "scenario_c_pid1_sigquit_docker_unless_stopped_autorestart"
+  ],
+  "acid_consistency": {
+    "phase1_committed_markers_expected": 15,
+    "phase1_committed_sha256_pre": "3202fc3ca37e43eac410f53cea462342deb8ea1b6921a286dcfa821202f5d681",
+    "phase1_committed_sha256_post": "3202fc3ca37e43eac410f53cea462342deb8ea1b6921a286dcfa821202f5d681",
+    "phase1_committed_sha256_matched": true,
+    "phase2_committed_markers_expected": 3,
+    "phase2_committed_markers_preserved": 3,
+    "committed_data_durability_pct": 100.0,
+    "uncommitted_leaked_rows": 0,
+    "uncommitted_dirty_updates": 0,
+    "uncommitted_rollback_pct": 100.0
+  },
+  "row_counts_post_crash": {
+    "eaop_iam": 48,
+    "eaop_ai": 28,
+    "reconcilex": 36,
+    "total": 112,
+    "expected_total": 112
+  },
+  "alembic_revisions_post_crash": {
+    "eaop_iam": "0001_init_eaop_iam",
+    "eaop_ai_model_gateway": "0001_init_model_gateway",
+    "eaop_ai_agent_engine": "0002_init_agent_engine",
+    "reconcilex": "0005_add_iam_identity_mapping"
+  },
+  "security_and_structural_post_crash": {
+    "tables_total": 69,
+    "indexes_total": 233,
+    "invalid_indexes": 0,
+    "force_rls_tables": 57,
+    "append_only_triggers": 11,
+    "rls_live_isolation_verified": true,
+    "append_only_owner_tamper_blocked": true,
+    "stale_ungranted_locks": 0,
+    "stale_idle_in_transaction": 0,
+    "post_crash_fresh_write_verified": true
+  },
+  "rto_metrics_ms": {
+    "scenario_a_sigkill_restart_to_pg_ready_ms": 966,
+    "scenario_a_sigkill_restart_to_healthy_ms": 5609,
+    "scenario_a_wal_redo_kb": 12,
+    "scenario_b_backend_sigkill_inplace_recovery_ms": 268,
+    "scenario_b_wal_redo_kb": 7,
+    "scenario_c_docker_auto_restart_ms": 752,
+    "scenario_c_auto_restart_to_pg_ready_ms": 894,
+    "scenario_c_auto_restart_to_healthy_ms": 5948,
+    "scenario_c_wal_redo_kb": 14,
+    "restart_count_after_scenario_c": 1,
+    "post_crash_pgdata_bytes": 86724261
+  }
+}
