@@ -115,4 +115,4 @@
 - **特性分支**：`feature/phase35-pg16-reliability`（推送至 `origin/feature/phase35-pg16-reliability`）
 - **核心架构文档、脚本与测试提交 SHA**：`7e81684620a4f11ceedf9eeb764aed840cdfec79`（`7e81684`）
 - **本 C3-02 专项验收报告提交**：紧随核心提交追加于同一特性分支
-- **受保护基线核查**：`main == 4298f60`、`develop == fb57606`、`feature/phase35-docker-reliability == b0da575`、`feature/phase35-redis-reliability == bdef94c`（均零修改）
+- **受保护基线核查**：`main == 4298f60`、`develop == fb57606`、`feature/phase35-docker-reliability == 1b4d923`、`feature/phase35-redis-reliability == bdef94c`（均零修改）
