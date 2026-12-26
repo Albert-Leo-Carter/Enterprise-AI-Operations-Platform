@@ -41,6 +41,8 @@ class Settings(BaseSettings):
     ALLOW_MOCK_PROVIDER: bool = True
     ALLOWED_INTERNAL_ENDPOINTS: str = ""
     METRICS_ENABLED: bool = True
+    HEALTH_CHECK_TIMEOUT_SECONDS: float = 2.5
+    HEALTH_REQUIRE_REDIS: bool | None = None
     CORS_ALLOW_ORIGINS: str = "http://127.0.0.1:8092,http://localhost:8092"
 
     @property

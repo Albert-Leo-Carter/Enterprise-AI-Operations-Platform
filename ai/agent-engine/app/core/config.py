@@ -47,6 +47,8 @@ class Settings(BaseSettings):
     MAX_PROMPT_CHARS: int = 32000
     ALLOWED_INTERNAL_TOOL_HOSTS: str = ""
     METRICS_ENABLED: bool = True
+    HEALTH_CHECK_TIMEOUT_SECONDS: float = 2.5
+    HEALTH_REQUIRE_REDIS: bool | None = None
     CORS_ALLOW_ORIGINS: str = "http://127.0.0.1:8092,http://localhost:8092"
 
     @property

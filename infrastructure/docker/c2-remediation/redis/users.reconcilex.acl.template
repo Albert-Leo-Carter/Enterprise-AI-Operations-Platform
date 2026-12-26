@@ -1,0 +1,2 @@
+user default on #REPLACE_WITH_SHA256_RECONCILEX_REDIS_PASSWORD ~* &* +@all
+user eaop_healthcheck on #REPLACE_WITH_SHA256_RECONCILEX_HEALTHCHECK_PASSWORD resetkeys resetchannels -@all +ping

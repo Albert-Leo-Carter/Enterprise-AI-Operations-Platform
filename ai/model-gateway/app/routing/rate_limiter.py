@@ -55,8 +55,46 @@ class GatewayRateLimiter:
                 decode_responses=True,
                 socket_connect_timeout=1.5,
                 socket_timeout=1.5,
+                socket_keepalive=True,
+                health_check_interval=30,
+                retry_on_timeout=True,
             )
         return self._redis
+
+    async def reset_redis_connection(self) -> None:
+        client = self._redis
+        self._redis = None
+        if client is not None:
+            try:
+                await client.aclose()
+            except Exception:
+                try:
+                    await client.close()
+                except Exception:
+                    pass
+
+    async def check_health(self, *, timeout_seconds: float = 2.0) -> tuple[str, str | None]:
+        """Execute a real bounded Redis PING without ever exposing credentials."""
+        if not self.redis_url or not self.redis_url.startswith(("redis://", "rediss://")):
+            return ("in_memory_fallback", None)
+        client = self._get_redis()
+        if client is None:
+            return ("in_memory_fallback", None)
+        try:
+            pong = await asyncio.wait_for(client.ping(), timeout=timeout_seconds)
+            if pong:
+                return ("ok", None)
+            await self.reset_redis_connection()
+            return ("error", "unexpected_ping_response")
+        except asyncio.TimeoutError:
+            await self.reset_redis_connection()
+            return ("error", "timeout")
+        except Exception as exc:
+            await self.reset_redis_connection()
+            cls_name = type(exc).__name__.lower()
+            if "auth" in cls_name or "noperm" in cls_name or "permission" in cls_name:
+                return ("error", "auth_error")
+            return ("error", "connection_error")
 
     def make_key(self, kind: str, scope_key: str) -> str:
         return f"{self.key_prefix}{kind}:{scope_key}"
@@ -231,3 +269,8 @@ def get_rate_limiter() -> GatewayRateLimiter:
     if _rate_limiter_singleton is None:
         _rate_limiter_singleton = GatewayRateLimiter()
     return _rate_limiter_singleton
+
+
+def reset_rate_limiter_for_tests(limiter: GatewayRateLimiter | None = None) -> None:
+    global _rate_limiter_singleton
+    _rate_limiter_singleton = limiter
