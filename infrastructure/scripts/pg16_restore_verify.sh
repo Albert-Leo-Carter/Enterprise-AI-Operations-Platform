@@ -349,8 +349,9 @@ if ! docker exec -e TARGET_DB="$TARGET_DB" "$TARGET_CONTAINER" sh -c '
   exit 26
 fi
 
-if ! docker exec -i -e TARGET_DB="$TARGET_DB" "$TARGET_CONTAINER" sh -c 'PGPASSWORD="${POSTGRES_PASSWORD:-}" pg_restore -U "${POSTGRES_USER:-postgres}" -d "$TARGET_DB" --format=custom --exit-on-error --no-sync' < "$DUMP_PATH" >/dev/null 2>&1; then
-  echo "ERROR: pg_restore failed into isolated target '${TARGET_CONTAINER}/${TARGET_DB}'" >&2
+RESTORE_ERR=""
+if ! RESTORE_ERR="$(docker exec -i -e TARGET_DB="$TARGET_DB" "$TARGET_CONTAINER" sh -c 'PGPASSWORD="${POSTGRES_PASSWORD:-}" pg_restore -U "${POSTGRES_USER:-postgres}" -d "$TARGET_DB" --format=custom --exit-on-error' < "$DUMP_PATH" 2>&1)"; then
+  echo "ERROR: pg_restore failed into isolated target '${TARGET_CONTAINER}/${TARGET_DB}': ${RESTORE_ERR}" >&2
   write_report "FAILED_RESTORE" 26 true true true "$TOC_ENTRIES" "$DETECTED_MAJOR"
   exit 26
 fi

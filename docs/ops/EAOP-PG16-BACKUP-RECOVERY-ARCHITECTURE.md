@@ -42,7 +42,7 @@
   1. 在目标隔离/灾备 PG16 实例上检查 PG 主版本（`16.x`）与扩展（`plpgsql`）。
   2. 先执行实例对应的全局角色脚本（幂等补齐 `*_owner`、`*_app` 角色与 `NOBYPASSRLS` 属性）。
   3. 以对应库 Owner 创建干净目标库（`UTF8` 编码，回收 `PUBLIC` 默认权限）。
-  4. 执行 `pg_restore --format=custom --exit-on-error --no-sync --jobs=2 -d <target_db> <file.dump>`。
+  4. 执行 `pg_restore --format=custom --exit-on-error --jobs=2 -d <target_db> <file.dump>`。
   5. 复核表数、精确行数、FORCE RLS、Append-Only 触发器、角色权限（`NOBYPASSRLS`）与 Alembic 版本表。
 
 ### 2.2 物理备份（整机灾备与 PITR 基础：`pg_basebackup`）

@@ -490,6 +490,9 @@ def test_07_pg_restore_failures_version_check_and_isolated_success(tmp_path: Pat
     assert report["globals_verified"] is True
     assert report["pg_major_version"] == "16"
     assert report["toc_entries"] >= 1
+    # C3-04 regression guard: pg_restore in PG16 does NOT support --no-sync
+    restore_calls = [c for c in mock.docker_calls() if "pg_restore " in c and "--list" not in c]
+    assert restore_calls and all("--no-sync" not in c for c in restore_calls)
 
     # 7f. Invalid non-PGDMP format (even with valid SHA256) rejected with EXIT 21
     bad_dir = tmp_path / "bad_fmt"
