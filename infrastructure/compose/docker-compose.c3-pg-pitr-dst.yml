@@ -1,0 +1,77 @@
+# EAOP Phase 3.5 C3-06 — Isolated PostgreSQL 16 PITR Recovery Target Environment
+#
+# STRICT ISOLATION & C2R INFRASTRUCTURE ALIGNMENT:
+#   - Independent Docker Compose project : eaop-c3-pg-pitr-dst
+#   - Independent container              : eaop-c3-pg-pitr-dst (non-root UID/GID 999:999)
+#   - Independent bridge network         : eaop_c3_pitr_dst_net (zero production network attachment)
+#   - Independent target PGDATA volume   : eaop_c3_pitr_dst_data
+#   - Read-only isolated WAL replay copy : eaop_c3_pitr_wal_replay:ro (never touches original WAL archive)
+#   - Loopback-only host binding         : 127.0.0.1:15439 -> 5432
+#   - Restart policy                     : "no" (allows deterministic observation of negative PITR FATAL exits)
+#   - Security & resource limits         : privileged=false, no-new-privileges, 512m / 1.0 CPU, json-file (10m x 5)
+
+name: eaop-c3-pg-pitr-dst
+
+services:
+  eaop-c3-pg-pitr-dst:
+    image: postgres:16-bookworm
+    container_name: eaop-c3-pg-pitr-dst
+    user: "999:999"
+    restart: "no"
+    privileged: false
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      PGDATA: /var/lib/postgresql/data/pgdata
+      TZ: UTC
+    command:
+      - postgres
+      - -c
+      - max_connections=100
+      - -c
+      - shared_buffers=128MB
+      - -c
+      - wal_level=replica
+      - -c
+      - archive_mode=off
+      - -c
+      - fsync=on
+      - -c
+      - synchronous_commit=on
+      - -c
+      - full_page_writes=on
+      - -c
+      - log_checkpoints=on
+    ports:
+      - "127.0.0.1:15439:5432"
+    volumes:
+      - eaop_c3_pitr_dst_data:/var/lib/postgresql/data
+      - eaop_c3_pitr_wal_replay:/var/lib/postgresql/wal_replay:ro
+    networks:
+      - eaop_c3_pitr_dst_net
+    mem_limit: 512m
+    memswap_limit: 512m
+    cpus: 1.0
+    pids_limit: 256
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${C3_PITR_SUPERUSER:-c3_pitr_admin} -d postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+
+networks:
+  eaop_c3_pitr_dst_net:
+    name: eaop_c3_pitr_dst_net
+    driver: bridge
+
+volumes:
+  eaop_c3_pitr_dst_data:
+    name: eaop_c3_pitr_dst_data
+  eaop_c3_pitr_wal_replay:
+    name: eaop_c3_pitr_wal_replay

@@ -1,0 +1,117 @@
+{
+  "verified_utc": "2026-12-26T13:39:12Z",
+  "pg_version": "16.16 (Debian 16.16-1.pgdg12+1)",
+  "source_container": "eaop-c3-pg-pitr-src",
+  "target_container": "eaop-c3-pg-pitr-dst",
+  "continuous_wal_archiving_c3_06_03": {
+    "wal_level": "replica",
+    "archive_mode": "on",
+    "archive_timeout": "1min",
+    "wal_compression": "pglz",
+    "manual_switch_archive_latency_ms": 565,
+    "archive_timeout_auto_trigger_ms": 59338,
+    "fault_detection_check_archiver_rc": 25,
+    "fault_auto_catchup_ms": 1271,
+    "status": "PASS"
+  },
+  "basebackup_baseline_c3_06_04": {
+    "basebackup_start_utc": "2026-12-26T13:35:29Z",
+    "basebackup_end_utc": "2026-12-26T13:35:31Z",
+    "basebackup_duration_ms": 1609,
+    "base_tar_bytes": 6593957,
+    "base_tar_sha256": "7c983adcd7c961c5ea51003997b706f7076326a494c1a414d01f7e586c10e4c8",
+    "backup_manifest_sha256": "fb5c298a615b98b1c7bbb01e63fba0bb2d869002fc934d3a0848dc1ffacae944",
+    "start_wal_location": "0/7000028 (file 000000010000000000000007)",
+    "stop_wal_lsn": "0/8000000",
+    "start_timeline": 1,
+    "initial_rows_total": 94,
+    "wal_archive_disk_bytes": 201332225,
+    "src_pgdata_bytes": 154041164
+  },
+  "scenario_1_target_time": {
+    "target_time_utc": "2026-12-26 13:35:40.889485+00",
+    "promoted_timeline": 2,
+    "ready_ms": 2566,
+    "promote_ms": 3450,
+    "healthy_ms": 6329,
+    "rows_post_pitr": {"eaop_iam": 45, "eaop_ai": 24, "reconcilex": 32, "total": 101},
+    "t1_t2_preserved": true,
+    "t3_disaster_undone": true,
+    "uncommitted_leaked_rows": 0,
+    "status": "PASS"
+  },
+  "scenario_2_before_xid": {
+    "target_xid": "1513",
+    "inclusive": false,
+    "promote_ms": 1654,
+    "healthy_ms": 5893,
+    "iam_rows": 44,
+    "t1_present": true,
+    "t2_absent": true,
+    "t3_absent": true,
+    "status": "PASS"
+  },
+  "scenario_3_after_xid": {
+    "target_xid": "1513",
+    "inclusive": true,
+    "promote_ms": 1646,
+    "healthy_ms": 5872,
+    "iam_rows": 45,
+    "t1_present": true,
+    "t2_present": true,
+    "t3_absent": true,
+    "status": "PASS"
+  },
+  "scenario_4_post_interruption_replay": {
+    "promote_ms": 1660,
+    "healthy_ms": 5881,
+    "t4_post_fault_rows_recovered": 1,
+    "status": "PASS"
+  },
+  "scenario_5a_corrupted_wal_negative": {
+    "target_wal_copy": "00000001000000000000000A",
+    "precheck_exit_code": 23,
+    "pg16_exit_code": 1,
+    "status": "PASS"
+  },
+  "scenario_5b_missing_wal_negative": {
+    "deleted_wal_copy": "00000001000000000000000A",
+    "precheck_exit_code": 24,
+    "pg16_exit_code": 1,
+    "status": "PASS"
+  },
+  "scenario_6_timeline2_continuous_writes": {
+    "new_timeline_wal_file": "00000002000000000000000B",
+    "three_db_writes_committed": "1|1|1",
+    "status": "PASS"
+  },
+  "c3_06_06_security_and_structural_gates": {
+    "tables_total": 69,
+    "indexes_total": 233,
+    "invalid_indexes": 0,
+    "constraints_total": 210,
+    "force_rls_tables": 57,
+    "append_only_triggers": 11,
+    "alembic_revisions": {
+      "eaop_iam": "0001_init_eaop_iam",
+      "eaop_ai_model_gateway": "0001_init_model_gateway",
+      "eaop_ai_agent_engine": "0002_init_agent_engine",
+      "reconcilex": "0005_add_iam_identity_mapping"
+    },
+    "privilege_escalated_roles": 0,
+    "rls_3db_isolation_and_cross_tenant_insert_blocked": true,
+    "append_only_3db_owner_tamper_blocked": true,
+    "uncommitted_leaked_rows": 0,
+    "status": "PASS"
+  },
+  "original_wal_archive_integrity_after_drills": {
+    "status": "PASS",
+    "wal_count": 12,
+    "first_wal": "000000010000000000000001",
+    "last_wal": "00000001000000000000000C",
+    "timelines": ["00000001"],
+    "gaps": [],
+    "missing_sha256": [],
+    "corrupted_files": []
+  }
+}

@@ -1,8 +1,8 @@
 # EAOP PostgreSQL 16 WAL 归档与时间点恢复（PITR）维护窗口方案
 
-> **文档定位**：EAOP 现网双 PostgreSQL 16.16 实例（`eaop-iam-postgres`、`reconcilex-postgres`）开启 WAL 连续归档与 PITR（Point-in-Time Recovery）能力的架构设计、隔离演练规划及未来现网独立维护窗口实施方案。  
-> **审批状态**：**方案归档，待独立维护窗口授权（NOT APPLIED TO PRODUCTION）**。  
-> **严格红线声明**：C3-02 阶段**未修改**现网任何 PostgreSQL 参数、未开启现网 `archive_mode`、未重启现网容器；WAL/PITR 实际演练将严格限定在后续获批的 **C3-06 隔离 PostgreSQL 16 测试实例** 中执行。
+> **文档定位**：EAOP 现网双 PostgreSQL 16.16 实例（`eaop-iam-postgres`、`reconcilex-postgres`）开启 WAL 连续归档与 PITR（Point-in-Time Recovery）能力的架构设计、C3-06 隔离实测结果及未来现网独立维护窗口实施方案。  
+> **审批状态**：**C3-06 隔离环境连续 WAL 归档与 6 场景 PITR 已实测 `PASS`；现网生产开启仍待独立维护窗口授权（NOT APPLIED TO PRODUCTION）**。  
+> **严格红线声明**：截至 C3-06 完成，**未修改**现网任何 PostgreSQL 参数、未开启现网 `archive_mode`、未重启现网容器；全部 WAL 归档与 PITR 实测均严格在独立非 root 隔离实例（`eaop-c3-pg-pitr-src` / `eaop-c3-pg-pitr-dst`）中完成并已清理归零。
 
 ---
 
@@ -28,16 +28,17 @@
 1. **独立持久化 WAL 归档卷**（绝不与 PGDATA 混放同一子目录，防止清理误删）：
    - `eaop-iam-postgres` → 挂载独立卷 `eaop_iam_pg_wal_archive:/var/lib/postgresql/wal_archive`（目录权限 `0700`，属主 `postgres:postgres`）。
    - `reconcilex-postgres` → 挂载独立卷 `reconcilex_pg_wal_archive:/var/lib/postgresql/wal_archive`（目录权限 `0700`，属主 `postgres:postgres`）。
-2. **安全幂等 `archive_command`**（拒绝静默覆盖已有 WAL 段，原子重命名避免半写文件）：
+2. **安全幂等 + SHA256 伴随校验 `archive_command`**（拒绝静默覆盖已有 WAL 段，原子重命名避免半写文件，并同步落盘 `.sha256` 伴随校验文件——已在 C3-06 实机验证）：
    ```ini
    archive_mode = on
    archive_timeout = 300
    wal_compression = pglz
-   archive_command = 'test ! -f /var/lib/postgresql/wal_archive/%f && cp %p /var/lib/postgresql/wal_archive/%f.tmp && mv /var/lib/postgresql/wal_archive/%f.tmp /var/lib/postgresql/wal_archive/%f'
+   archive_command = 'test ! -f /var/lib/postgresql/wal_archive/%f && cp %p /var/lib/postgresql/wal_archive/%f.tmp && (cd /var/lib/postgresql/wal_archive && sha256sum %f.tmp | sed '\''s/\.tmp//'\'' > %f.sha256.tmp && mv %f.sha256.tmp %f.sha256 && mv %f.tmp %f)'
    ```
-3. **WAL 连续性检查机制**：
-   - 定期检查 `pg_stat_archiver`：确认 `failed_count = 0`（或无持续增长）、`last_archived_time` 距当前不超过 `archive_timeout + 120s`。
-   - 对归档目录中的 24 位十六进制 WAL 文件名（`TTTTTTTTLLLLLLLLSSSSSSSS`）按时间线与段号排序校验连续性，若发现断档立即触发 P1 告警并补做一次全量 `pg_basebackup` 建立新连续基线。
+3. **WAL 连续性与完整性巡检工具**：
+   - 使用 `infrastructure/scripts/pg16_pitr_verify.sh check-archiver` 定期检查 `pg_stat_archiver`（确认 `archive_mode=on`、`failed_count = 0`、退出码 `25` 触发告警）。
+   - 使用 `infrastructure/scripts/pg16_pitr_verify.sh check-wal-dir` 对归档目录中的 24 位十六进制 WAL 文件名（`TTTTTTTTLLLLLLLLSSSSSSSS`，支持 `0xFF → 0x00` 跨日志号进位）校验连续性与 `.sha256` 完整性（缺口退出码 `24`、损坏退出码 `23`）；若发现断档立即触发 P1 告警并补做全量 `pg_basebackup`。
+   - **磁盘增长预算（C3-06 实测校准）**：每段未压缩 WAL 固定 `16 MiB`；在 `archive_timeout=300s` 下若持续有微量写入，每日最坏约产生 `288 段 ≈ 4.5 GiB`。生产维护窗口开启前必须配置独立大容量归档盘，或在 `archive_command` 中叠加 `gzip`/`zstd` 归档压缩（低流量段可压缩 `> 95%`）并严格执行 `pg_archivecleanup` 滚动回收。
 4. **WAL 保留与安全清理**：
    - 仅在新的每周 `pg_basebackup` **成功完成并通过校验**后，方可使用 `pg_archivecleanup /var/lib/postgresql/wal_archive <oldest_kept_wal_from_basebackup>` 清理早于倒数第二份物理基线的陈旧 WAL 段，严禁粗暴 `rm -rf`。
 
@@ -57,15 +58,13 @@
 
 ---
 
-## 三、C3-06 隔离测试实例 PITR 演练规划（与现网 100% 隔离）
+## 三、C3-06 隔离测试实例 PITR 实测结果（已完成 · PASS）
 
-在后续获批的 **C3-06** 阶段，将使用独立隔离容器 `eaop-c3-pg-pitr`（独立网络 `eaop_c3_test_net`、独立卷 `eaop_c3_pitr_data` + `eaop_c3_pitr_wal`、仅绑定 `127.0.0.1:15436`）完成完整端到端 PITR 实证：
-1. 在 `eaop-c3-pg-pitr` 中启用 `archive_mode=on` 与上述 `archive_command`。
-2. 写入 T1 阶段基线数据并执行 `pg_basebackup` 生成物理基线。
-3. 写入 T2 阶段增量业务记录，记录精确时间戳 **`T_SAFE`** 并执行 `SELECT pg_switch_wal()`。
-4. 在 T3 阶段模拟误删表（`DROP TABLE`）或误删全表数据（`DELETE`），再次执行 `SELECT pg_switch_wal()`。
-5. 使用物理基线 + `eaop_c3_pitr_wal` + `recovery.signal` + `recovery_target_time = T_SAFE` 启动全新隔离恢复容器 `eaop-c3-pg-pitr-restored`。
-6. 验证：T1 + T2 全部记录 100% 恢复，T3 误操作未生效，记录完整恢复耗时（实测 PITR RTO）并彻底清理所有 `eaop-c3-*` 隔离对象。
+在 **C3-06** 阶段已使用独立非 root 隔离容器 `eaop-c3-pg-pitr-src`（`127.0.0.1:15438`、`eaop_c3_pitr_wal_archive`）与 `eaop-c3-pg-pitr-dst`（`127.0.0.1:15439`、只读副本卷 `eaop_c3_pitr_wal_replay:ro`）完成全链路实证（完整报告见 `docs/ops/EAOP-PG16-PITR-VERIFICATION.md`、标准操作 SOP 见 `docs/ops/EAOP-PG16-PITR-SOP.md`）：
+1. 连续 WAL 归档实测 `PASS`：手工切换延迟 `565 ms`、`archive_timeout=60s` 在 `59.34s` 自动触发、`chmod 500` 故障被 `pg_stat_archiver` 与 `check-archiver`（`rc=25`）准确捕获并在 `chmod 700` 后 `1,271 ms` 自动追平全部队列。
+2. 物理基础备份实测 `PASS`：`pg_basebackup` 耗时 `1,609 ms`（`6.3 MiB`，Timeline `1`，`0/7000028`），恢复前 `pg_verifybackup` 全部通过。
+3. 六大 PITR 场景实测全 `PASS`：时间戳精准恢复（`3.45s` promote 至 Timeline 2，101 行完整、T3 误操作 100% 撤销）、指定事务 `XID=1513` 前/后精确切割（`1.65s` / 44 vs 45 行）、归档中断后补齐段完整重放（`1.66s`）、时间线 2 三库持续写入生成 `00000002000000000000000B`，以及 WAL 损坏（前置 `rc=23` + PG16 CRC32C 拒绝 `rc=1`）与 WAL 缺失（前置 `rc=24` + PG16 `FATAL` `rc=1`）双负向测试全拦截。
+4. 恢复后三库 69 表 / 233 索引（0 无效）/ 210 约束 / 57 FORCE RLS / 11 Append-Only 表主防篡改 / 4 条 Alembic 链全部通过，隔离资源清理归零且现网 16 容器零扰动。
 
 ---
 
