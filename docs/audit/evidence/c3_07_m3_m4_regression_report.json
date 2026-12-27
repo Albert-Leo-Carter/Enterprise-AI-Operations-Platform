@@ -1,0 +1,102 @@
+{
+  "verified_utc": "2026-12-27T04:41:59Z",
+  "provider_mode": "MOCK_PROVIDER",
+  "commercial_llm_upstream": "NOT_TESTED",
+  "isolated_stack": {
+    "pg_container": "eaop-c3-pg-reg",
+    "redis_container": "eaop-c3-redis-reg",
+    "m3_container": "eaop-c3-m3-api",
+    "m4_container": "eaop-c3-m4-api"
+  },
+  "c3_07_03_alembic_and_roles": {
+    "m3_alembic_current": "0001_init_model_gateway (head)",
+    "m4_alembic_current": "0002_init_agent_engine (head)",
+    "m3_runtime_db_user": "eaop_ai_app",
+    "m4_runtime_db_user": "eaop_ai_app",
+    "privilege_escalated_roles": 0,
+    "status": "PASS"
+  },
+  "c3_07_04_m3_model_gateway": {
+    "health_ready": true,
+    "restored_providers_read": 2,
+    "restored_models_read": 2,
+    "restored_call_logs_before": 21,
+    "call_logs_after_json_and_sse": 23,
+    "mock_provider_id": "01a2b5b2-57b6-725c-968d-5be59ee57684",
+    "mock_model_id": "01a2b5b2-57e1-7b2e-8ad0-b7e84fbfedfd",
+    "plaintext_key_redacted": true,
+    "json_invoke_latency_ms": 40.6,
+    "sse_stream_latency_ms": 60.5,
+    "sse_event_types": [
+      "message_start",
+      "content_delta",
+      "content_delta",
+      "content_delta",
+      "content_delta",
+      "usage",
+      "message_complete"
+    ],
+    "usage_cost_analytics_ok": true,
+    "provider_mode": "MOCK_PROVIDER",
+    "status": "PASS"
+  },
+  "c3_07_05_m4_agent_engine": {
+    "health_ready": true,
+    "restored_agents_read": 2,
+    "restored_seed_checkpoints_read": 2,
+    "new_agent_id": "01a2b5b2-59cb-7551-b19a-e7f04518039f",
+    "new_run_id": "01a2b5ce-355d-715b-bb40-7c1ea48595ad",
+    "new_run_status": "SUCCEEDED",
+    "new_run_latency_ms": 301.7,
+    "new_run_checkpoints_persisted": 5,
+    "new_run_events_persisted": 4,
+    "idempotency_duplicate_reused": true,
+    "idempotency_db_row_count": 1,
+    "hitl_paused_waiting_approval": true,
+    "hitl_sod_self_approval_status_code": 409,
+    "hitl_sod_error_code": "SOD_VIOLATION",
+    "hitl_second_person_approved_and_succeeded": true,
+    "hitl_tool_calls_audited": 1,
+    "status": "PASS"
+  },
+  "c3_07_06_rls_and_security": {
+    "west_http_visible_counts": {
+      "providers": 0,
+      "call_logs": 0,
+      "agents": 0,
+      "runs": 0
+    },
+    "cross_tenant_uuid_status_codes": {
+      "m4_run": 404,
+      "m4_agent": 404
+    },
+    "x_tenant_id_spoofing_status_codes": {
+      "m3": 403,
+      "m4": 403
+    },
+    "db_unset_tenant_rows": {
+      "ai_model_call_logs": 0,
+      "agent_runs": 0
+    },
+    "db_cross_tenant_insert_blocked": true,
+    "db_append_only_owner_blocks": {
+      "ai_model_call_logs": true,
+      "agent_run_events": true,
+      "agent_tool_calls": true
+    },
+    "status": "PASS"
+  },
+  "c3_07_07_resilience_and_rollback": {
+    "duplicate_idempotency_verified": true,
+    "transaction_rollback_pk_violation_aborted": true,
+    "transaction_rollback_leaked_rows": 0,
+    "isolated_pg_restart_ms": 2572,
+    "m3_auto_reconnect_ready_ms": 153,
+    "m4_auto_reconnect_ready_ms": 193,
+    "m3_post_reconnect_chat_ok": true,
+    "m4_post_reconnect_run_id": "01a2b5ce-578f-709e-8852-551ce4b6a657",
+    "m4_post_reconnect_run_status": "SUCCEEDED",
+    "m3_m4_containers_restarted": false,
+    "status": "PASS"
+  }
+}
