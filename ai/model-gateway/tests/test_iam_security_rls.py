@@ -275,10 +275,10 @@ def _require_live_pg16_url(env_var: str) -> str:
 
 EXPECTED_M3_RLS_TABLES = (
     "ai_model_providers",
-    "ai_model_api_keys",
+    "ai_provider_api_keys",
     "ai_key_access_audits",
     "ai_models",
-    "ai_model_pricing",
+    "ai_model_pricing_versions",
     "ai_routing_policies",
     "ai_tenant_quotas",
     "ai_model_call_logs",
@@ -333,15 +333,17 @@ async def test_live_pg16_force_rls_and_append_only_triggers() -> None:
                 text(
                     """
                     INSERT INTO ai_model_providers (
-                        id, tenant_id, provider_type, provider_name, status,
-                        default_headers, created_at, updated_at
+                        id, tenant_id, code, name, provider_type, base_url,
+                        protocol, default_headers, status, health_status,
+                        created_by, created_at, updated_at
                     ) VALUES (
-                        :pid, :tid, 'mock', 'rls-probe-provider', 'ACTIVE',
-                        '{}'::jsonb, now(), now()
+                        :pid, :tid, :pcode, 'rls-probe-provider', 'mock', 'mock://rls-probe',
+                        'openai_compatible', '{}'::json, 'ACTIVE', 'HEALTHY',
+                        :uid, now(), now()
                     )
                     """
                 ),
-                {"pid": provider_id, "tid": tid_a},
+                {"pid": provider_id, "tid": tid_a, "pcode": f"rls_{provider_id[:8]}", "uid": uid},
             )
             await conn.execute(
                 text(
@@ -401,19 +403,21 @@ async def test_live_pg16_force_rls_and_append_only_triggers() -> None:
                         text(
                             """
                             INSERT INTO ai_model_providers (
-                                id, tenant_id, provider_type, provider_name, status,
-                                default_headers, created_at, updated_at
+                                id, tenant_id, code, name, provider_type, base_url,
+                                protocol, default_headers, status, health_status,
+                                created_by, created_at, updated_at
                             ) VALUES (
-                                :pid, :tid, 'mock', 'cross-tenant-insert', 'ACTIVE',
-                                '{}'::jsonb, now(), now()
+                                :pid, :tid, :pcode, 'cross-tenant-insert', 'mock', 'mock://x-tenant',
+                                'openai_compatible', '{}'::json, 'ACTIVE', 'HEALTHY',
+                                :uid, now(), now()
                             )
                             """
                         ),
-                        {"pid": str(uuid4()), "tid": tid_a},
+                        {"pid": str(uuid4()), "tid": tid_a, "pcode": f"xt_{uuid4().hex[:8]}", "uid": uid},
                     )
             # Cross-tenant UPDATE and DELETE MUST affect 0 rows
             upd_res = await conn.execute(
-                text("UPDATE ai_model_providers SET provider_name = 'hijacked' WHERE id = :pid"),
+                text("UPDATE ai_model_providers SET name = 'hijacked' WHERE id = :pid"),
                 {"pid": provider_id},
             )
             assert upd_res.rowcount == 0
