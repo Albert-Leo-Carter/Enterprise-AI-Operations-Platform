@@ -89,6 +89,8 @@ jobs:
           psql -h 127.0.0.1 -p 5437 -U postgres -d reconcilex -c "CREATE ROLE reconcilex_owner LOGIN PASSWORD 'ci_owner_pwd_123' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;"
           psql -h 127.0.0.1 -p 5437 -U postgres -d reconcilex -c "CREATE ROLE reconcilex_app LOGIN PASSWORD 'ci_app_pwd_123' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;"
           psql -h 127.0.0.1 -p 5437 -U postgres -d reconcilex -c "GRANT CREATE, USAGE ON SCHEMA public TO reconcilex_owner; ALTER SCHEMA public OWNER TO reconcilex_owner; GRANT USAGE ON SCHEMA public TO reconcilex_app;"
+          psql -h 127.0.0.1 -p 5437 -U postgres -d reconcilex -c "ALTER DEFAULT PRIVILEGES FOR ROLE reconcilex_owner IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO reconcilex_app;"
+          psql -h 127.0.0.1 -p 5437 -U postgres -d reconcilex -c "ALTER DEFAULT PRIVILEGES FOR ROLE reconcilex_owner IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO reconcilex_app;"
           alembic upgrade head
       - name: Run live PG16 FORCE RLS & Redis 7 tests (Fail-Closed, 0 skipped)
         env:

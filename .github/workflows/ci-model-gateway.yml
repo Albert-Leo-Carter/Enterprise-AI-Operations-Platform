@@ -91,7 +91,7 @@ jobs:
           psql -h 127.0.0.1 -p 5434 -U postgres -d eaop_ai -c "CREATE ROLE eaop_ai_app LOGIN PASSWORD 'ci_app_pwd_123' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;"
           psql -h 127.0.0.1 -p 5434 -U postgres -d eaop_ai -c "GRANT CREATE, USAGE ON SCHEMA public TO eaop_ai_owner; ALTER SCHEMA public OWNER TO eaop_ai_owner; GRANT USAGE ON SCHEMA public TO eaop_ai_app;"
           alembic upgrade head
-          psql -h 127.0.0.1 -p 5434 -U postgres -d eaop_ai -c "GRANT SELECT, INSERT, UPDATE, DELETE ON ai_model_providers, ai_model_api_keys, ai_models, ai_model_pricing, ai_routing_policies, ai_tenant_quotas TO eaop_ai_app;"
+          psql -h 127.0.0.1 -p 5434 -U postgres -d eaop_ai -c "GRANT SELECT, INSERT, UPDATE, DELETE ON ai_model_providers, ai_provider_api_keys, ai_models, ai_model_pricing_versions, ai_routing_policies, ai_tenant_quotas TO eaop_ai_app;"
           psql -h 127.0.0.1 -p 5434 -U postgres -d eaop_ai -c "GRANT SELECT, INSERT ON ai_model_call_logs, ai_key_access_audits TO eaop_ai_app;"
       - name: Run live PG16 FORCE RLS, Negative Control & Redis 7 tests (Fail-Closed)
         env:
