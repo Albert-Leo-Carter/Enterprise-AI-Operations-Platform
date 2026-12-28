@@ -2,34 +2,39 @@ name: CI - EAOP Console
 
 on:
   push:
-    branches: [main, develop]
+    branches: [main, develop, "integration/qsr-phase35", "fix/qsr-*"]
     paths:
       - "apps/eaop-console/**"
       - ".github/workflows/ci-eaop-console.yml"
   pull_request:
-    branches: [main, develop]
+    branches: [main, develop, "integration/qsr-phase35"]
     paths:
       - "apps/eaop-console/**"
+      - ".github/workflows/ci-eaop-console.yml"
+
+permissions:
+  contents: read
 
 jobs:
   eaop-console-verify:
     name: EAOP Console TypeScript, Vitest & Production Build
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: apps/eaop-console
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-node@1d0ff469b7ec7b3cb9d8673fde0c81c44821de2a # v4.2.0
         with:
           node-version: "22"
           cache: "npm"
           cache-dependency-path: apps/eaop-console/package-lock.json
       - name: Install dependencies
         run: npm ci
-      - name: TypeScript strict typecheck
+      - name: TypeScript strict check
         run: npm run typecheck
-      - name: Run Vitest unit and integration suite
+      - name: Run Vitest unit & security tests
         run: npm run test
-      - name: Vite production build
+      - name: Production build
         run: npm run build
