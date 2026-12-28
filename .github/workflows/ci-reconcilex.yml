@@ -2,24 +2,32 @@ name: CI - ReconcileX
 
 on:
   push:
-    branches: ["main", "develop"]
+    branches: ["main", "develop", "integration/qsr-phase35", "fix/qsr-*"]
     paths:
       - "apps/reconcilex/**"
+      - "shared/**"
       - ".github/workflows/ci-reconcilex.yml"
   pull_request:
-    branches: ["main", "develop"]
+    branches: ["main", "develop", "integration/qsr-phase35"]
     paths:
       - "apps/reconcilex/**"
+      - "shared/**"
+      - ".github/workflows/ci-reconcilex.yml"
+
+permissions:
+  contents: read
 
 jobs:
   backend-tests:
+    name: ReconcileX Unit & SQLite Suite (L2/L3)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: apps/reconcilex/backend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
       - name: Install Python dependencies
@@ -33,14 +41,72 @@ jobs:
       - name: Run backend test suite
         run: pytest -q
 
-  frontend-build:
+  reconcilex-live-pg16-redis7:
+    name: ReconcileX Live PG16 FORCE RLS & Redis 7 Suite (L4/L5, Fail-Closed)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-bookworm
+        env:
+          POSTGRES_DB: reconcilex
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_super_password_123
+        ports:
+          - 5437:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6384:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    defaults:
+      run:
+        working-directory: apps/reconcilex/backend
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Provision NOBYPASSRLS roles & migrate reconcilex
+        env:
+          PGPASSWORD: ci_super_password_123
+          SYNC_DATABASE_URL: postgresql+psycopg://reconcilex_owner:ci_owner_pwd_123@127.0.0.1:5437/reconcilex
+          DATABASE_URL: postgresql+psycopg://reconcilex_owner:ci_owner_pwd_123@127.0.0.1:5437/reconcilex
+        run: |
+          psql -h 127.0.0.1 -p 5437 -U postgres -d reconcilex -c "CREATE ROLE reconcilex_owner LOGIN PASSWORD 'ci_owner_pwd_123' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;"
+          psql -h 127.0.0.1 -p 5437 -U postgres -d reconcilex -c "CREATE ROLE reconcilex_app LOGIN PASSWORD 'ci_app_pwd_123' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;"
+          psql -h 127.0.0.1 -p 5437 -U postgres -d reconcilex -c "GRANT CREATE, USAGE ON SCHEMA public TO reconcilex_owner; ALTER SCHEMA public OWNER TO reconcilex_owner; GRANT USAGE ON SCHEMA public TO reconcilex_app;"
+          alembic upgrade head
+      - name: Run live PG16 FORCE RLS & Redis 7 tests (Fail-Closed, 0 skipped)
+        env:
+          EAOP_REQUIRE_LIVE_PG16: "1"
+          PG16_TEST_APP_URL: postgresql+psycopg://reconcilex_app:ci_app_pwd_123@127.0.0.1:5437/reconcilex
+          REDIS7_TEST_URL: redis://127.0.0.1:6384/0
+        run: pytest -v -rs tests/test_pg16_live_rls.py
+
+  frontend-build:
+    name: ReconcileX Frontend Typecheck & Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: apps/reconcilex/frontend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-node@1d0ff469b7ec7b3cb9d8673fde0c81c44821de2a # v4.2.0
         with:
           node-version: "22"
           cache: "npm"

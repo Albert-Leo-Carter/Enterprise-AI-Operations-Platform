@@ -15,8 +15,14 @@ from sqlalchemy.orm import sessionmaker
 
 from app.core.tenant import apply_sync_rls_context
 
-PG_APP_URL = os.getenv("PG16_TEST_APP_URL", "")
-REDIS_URL = os.getenv("REDIS7_TEST_URL", "")
+PG_APP_URL = os.getenv("PG16_TEST_APP_URL", "").strip()
+REDIS_URL = os.getenv("REDIS7_TEST_URL", "").strip()
+
+if not PG_APP_URL and os.getenv("EAOP_REQUIRE_LIVE_PG16", "").strip() == "1":
+    pytest.fail(
+        "EAOP_REQUIRE_LIVE_PG16=1 is set but PG16_TEST_APP_URL is missing (Fail-Closed CI gate).",
+        pytrace=False,
+    )
 
 pytestmark = pytest.mark.skipif(not PG_APP_URL, reason="Live PG16 not configured")
 

@@ -13,6 +13,12 @@ from sqlalchemy.exc import DBAPIError
 PG16_APP_URL = os.getenv("IAM_PG16_TEST_APP_URL", "").strip()
 REDIS7_URL = os.getenv("IAM_REDIS7_TEST_URL", "").strip()
 
+if not PG16_APP_URL and os.getenv("EAOP_REQUIRE_LIVE_PG16", "").strip() == "1":
+    pytest.fail(
+        "EAOP_REQUIRE_LIVE_PG16=1 is set but IAM_PG16_TEST_APP_URL is missing (Fail-Closed CI gate).",
+        pytrace=False,
+    )
+
 pytestmark = pytest.mark.skipif(
     not PG16_APP_URL,
     reason="Set IAM_PG16_TEST_APP_URL (and optionally IAM_REDIS7_TEST_URL) to run live PG16 FORCE RLS tests",

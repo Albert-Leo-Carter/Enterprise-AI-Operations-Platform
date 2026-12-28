@@ -2,29 +2,34 @@ name: CI - EAOP Model Gateway (M3)
 
 on:
   push:
-    branches: [main, develop]
+    branches: [main, develop, "integration/qsr-phase35", "fix/qsr-*"]
     paths:
       - "ai/model-gateway/**"
-      - "shared/iam_sdk/**"
+      - "shared/**"
       - "apps/eaop-console/**"
       - ".github/workflows/ci-model-gateway.yml"
   pull_request:
-    branches: [main, develop]
+    branches: [main, develop, "integration/qsr-phase35"]
     paths:
       - "ai/model-gateway/**"
-      - "shared/iam_sdk/**"
+      - "shared/**"
       - "apps/eaop-console/**"
+      - ".github/workflows/ci-model-gateway.yml"
+
+permissions:
+  contents: read
 
 jobs:
   model-gateway-unit-and-security:
-    name: Model Gateway 16-Category Unit & Security Suite
+    name: Model Gateway 16-Category Unit & Security Suite (L2/L3)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: ai/model-gateway
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
       - name: Install dependencies
@@ -41,8 +46,9 @@ jobs:
         run: pytest -v
 
   model-gateway-live-pg16-redis7:
-    name: Model Gateway Live PG16 FORCE RLS, Append-Only Triggers & Redis 7 ACL
+    name: Model Gateway Live PG16 FORCE RLS, Negative Control & Redis 7 (L4/L5, Fail-Closed)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     services:
       postgres:
         image: postgres:16-bookworm
@@ -70,13 +76,13 @@ jobs:
       run:
         working-directory: ai/model-gateway
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
       - name: Install dependencies
         run: pip install -r requirements.txt
-      - name: Provision NOBYPASSRLS roles & migrate eaop_ai
+      - name: Provision NOBYPASSRLS roles & migrate eaop_ai (least-privilege grants)
         env:
           PGPASSWORD: ci_super_password_123
           MIGRATION_DATABASE_URL: postgresql+psycopg://eaop_ai_owner:ci_owner_pwd_123@127.0.0.1:5434/eaop_ai
@@ -85,22 +91,26 @@ jobs:
           psql -h 127.0.0.1 -p 5434 -U postgres -d eaop_ai -c "CREATE ROLE eaop_ai_app LOGIN PASSWORD 'ci_app_pwd_123' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;"
           psql -h 127.0.0.1 -p 5434 -U postgres -d eaop_ai -c "GRANT CREATE, USAGE ON SCHEMA public TO eaop_ai_owner; ALTER SCHEMA public OWNER TO eaop_ai_owner; GRANT USAGE ON SCHEMA public TO eaop_ai_app;"
           alembic upgrade head
-          psql -h 127.0.0.1 -p 5434 -U postgres -d eaop_ai -c "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO eaop_ai_app;"
-      - name: Run live PG16 FORCE RLS, Append-Only & Redis 7 tests
+          psql -h 127.0.0.1 -p 5434 -U postgres -d eaop_ai -c "GRANT SELECT, INSERT, UPDATE, DELETE ON ai_model_providers, ai_model_api_keys, ai_models, ai_model_pricing, ai_routing_policies, ai_tenant_quotas TO eaop_ai_app;"
+          psql -h 127.0.0.1 -p 5434 -U postgres -d eaop_ai -c "GRANT SELECT, INSERT ON ai_model_call_logs, ai_key_access_audits TO eaop_ai_app;"
+      - name: Run live PG16 FORCE RLS, Negative Control & Redis 7 tests (Fail-Closed)
         env:
+          EAOP_REQUIRE_LIVE_PG16: "1"
           AI_PG16_TEST_APP_URL: postgresql+asyncpg://eaop_ai_app:ci_app_pwd_123@127.0.0.1:5434/eaop_ai
+          AI_PG16_TEST_OWNER_URL: postgresql+asyncpg://eaop_ai_owner:ci_owner_pwd_123@127.0.0.1:5434/eaop_ai
           AI_REDIS7_TEST_URL: redis://127.0.0.1:6381/1
-        run: pytest -v tests/test_iam_security_rls.py tests/test_rate_limiter.py
+        run: pytest -v -rs tests/test_iam_security_rls.py tests/test_rate_limiter.py
 
   eaop-console-ai-platform-check:
     name: EAOP Console TypeScript, Vitest & Build
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: apps/eaop-console
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-node@1d0ff469b7ec7b3cb9d8673fde0c81c44821de2a # v4.2.0
         with:
           node-version: "22"
           cache: "npm"

@@ -262,20 +262,87 @@ def test_alembic_0001_upgrade_downgrade_and_pg16_rls_trigger_ddl() -> None:
                 os.environ["DATABASE_URL"] = prev_url
 
 
+def _require_live_pg16_url(env_var: str) -> str:
+    url = (os.getenv(env_var) or "").strip()
+    if not url:
+        if os.getenv("EAOP_REQUIRE_LIVE_PG16", "").strip() == "1":
+            pytest.fail(
+                f"EAOP_REQUIRE_LIVE_PG16=1 is set but required env '{env_var}' is missing (Fail-Closed CI gate)."
+            )
+        pytest.skip(f"Live PG16 test requires {env_var}")
+    return url
+
+
+EXPECTED_M3_RLS_TABLES = (
+    "ai_model_providers",
+    "ai_model_api_keys",
+    "ai_key_access_audits",
+    "ai_models",
+    "ai_model_pricing",
+    "ai_routing_policies",
+    "ai_tenant_quotas",
+    "ai_model_call_logs",
+)
+
+
 @pytest.mark.asyncio
-@pytest.mark.skipif(not os.getenv("AI_PG16_TEST_APP_URL"), reason="Live PG16 FORCE RLS & Append-Only test requires AI_PG16_TEST_APP_URL")
 async def test_live_pg16_force_rls_and_append_only_triggers() -> None:
-    """Executed automatically in CI against a live PostgreSQL 16 service as NOBYPASSRLS role `eaop_ai_app`."""
-    app_url = os.environ["AI_PG16_TEST_APP_URL"]
+    """Executed in CI against live PostgreSQL 16 as NOBYPASSRLS role `eaop_ai_app` (fixes T-01)."""
+    app_url = _require_live_pg16_url("AI_PG16_TEST_APP_URL")
     engine = create_async_engine(app_url)
     tid_a = str(uuid4())
     tid_b = str(uuid4())
     uid = str(uuid4())
     log_id = str(uuid4())
+    provider_id = str(uuid4())
     try:
+        # 0. Verify non-privileged NOBYPASSRLS role & FORCE RLS enabled on all 8 M3 tables
+        async with engine.connect() as conn:
+            role_row = (
+                await conn.execute(
+                    text(
+                        "SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user"
+                    )
+                )
+            ).one()
+            assert role_row[0] is False, "Live RLS test MUST NOT run as PostgreSQL superuser"
+            assert role_row[1] is False, "Live RLS test MUST run as NOBYPASSRLS role"
+
+            rls_rows = (
+                await conn.execute(
+                    text(
+                        """
+                        SELECT relname, relrowsecurity, relforcerowsecurity
+                        FROM pg_class
+                        WHERE relnamespace = 'public'::regnamespace
+                          AND relname = ANY(:tables)
+                        """
+                    ),
+                    {"tables": list(EXPECTED_M3_RLS_TABLES)},
+                )
+            ).all()
+            rls_map = {r[0]: (bool(r[1]), bool(r[2])) for r in rls_rows}
+            for tbl in EXPECTED_M3_RLS_TABLES:
+                assert tbl in rls_map, f"Missing expected M3 table: {tbl}"
+                assert rls_map[tbl] == (True, True), f"Table {tbl} must have ENABLE + FORCE RLS"
+
+        # 1. Tenant A writes append-only call log + mutable provider; SAVEPOINT isolates trigger errors
         async with engine.begin() as conn:
-            # Bind Tenant A and insert an append-only call log
             await conn.execute(text("SELECT set_config('app.current_tenant_id', :tid, true)"), {"tid": tid_a})
+            await conn.execute(
+                text(
+                    """
+                    INSERT INTO ai_model_providers (
+                        id, tenant_id, provider_type, provider_name, status,
+                        default_headers, created_at, updated_at
+                    ) VALUES (
+                        :pid, :tid, 'mock', 'rls-probe-provider', 'ACTIVE',
+                        '{}'::jsonb, now(), now()
+                    )
+                    """
+                ),
+                {"pid": provider_id, "tid": tid_a},
+            )
             await conn.execute(
                 text(
                     """
@@ -294,17 +361,137 @@ async def test_live_pg16_force_rls_and_append_only_triggers() -> None:
                 ),
                 {"id": log_id, "tid": tid_a, "uid": uid},
             )
-            # Append-Only trigger MUST block UPDATE on ai_model_call_logs
+            # Append-Only trigger MUST block UPDATE and DELETE inside SAVEPOINT without aborting outer tx
             with pytest.raises(Exception):
-                await conn.execute(
-                    text("UPDATE ai_model_call_logs SET total_cost = 0 WHERE id = :id"),
-                    {"id": log_id},
-                )
+                async with conn.begin_nested():
+                    await conn.execute(
+                        text("UPDATE ai_model_call_logs SET total_cost = 0 WHERE id = :id"),
+                        {"id": log_id},
+                    )
+            with pytest.raises(Exception):
+                async with conn.begin_nested():
+                    await conn.execute(
+                        text("DELETE FROM ai_model_call_logs WHERE id = :id"),
+                        {"id": log_id},
+                    )
+            # Outer transaction MUST remain healthy and committable after SAVEPOINT rollbacks
+            assert await conn.scalar(text("SELECT 1")) == 1
 
+        # 2. Independent Tenant A session MUST see its committed records (proves zero silent rollback!)
         async with engine.begin() as conn:
-            # Bind Tenant B -> PG16 FORCE RLS MUST return 0 rows for Tenant A's record!
+            await conn.execute(text("SELECT set_config('app.current_tenant_id', :tid, true)"), {"tid": tid_a})
+            assert await conn.scalar(text("SELECT count(*) FROM ai_model_call_logs WHERE id = :id"), {"id": log_id}) == 1
+            assert (
+                await conn.scalar(text("SELECT count(*) FROM ai_model_providers WHERE id = :pid"), {"pid": provider_id})
+                == 1
+            )
+
+        # 3. Independent Tenant B session MUST be isolated for SELECT, INSERT, UPDATE, DELETE
+        async with engine.begin() as conn:
             await conn.execute(text("SELECT set_config('app.current_tenant_id', :tid, true)"), {"tid": tid_b})
-            cnt = await conn.scalar(text("SELECT count(*) FROM ai_model_call_logs WHERE id = :id"), {"id": log_id})
-            assert cnt == 0
+            assert await conn.scalar(text("SELECT count(*) FROM ai_model_call_logs WHERE id = :id"), {"id": log_id}) == 0
+            assert (
+                await conn.scalar(text("SELECT count(*) FROM ai_model_providers WHERE id = :pid"), {"pid": provider_id})
+                == 0
+            )
+            # Cross-tenant INSERT with Tenant A's tenant_id MUST fail WITH CHECK
+            with pytest.raises(Exception):
+                async with conn.begin_nested():
+                    await conn.execute(
+                        text(
+                            """
+                            INSERT INTO ai_model_providers (
+                                id, tenant_id, provider_type, provider_name, status,
+                                default_headers, created_at, updated_at
+                            ) VALUES (
+                                :pid, :tid, 'mock', 'cross-tenant-insert', 'ACTIVE',
+                                '{}'::jsonb, now(), now()
+                            )
+                            """
+                        ),
+                        {"pid": str(uuid4()), "tid": tid_a},
+                    )
+            # Cross-tenant UPDATE and DELETE MUST affect 0 rows
+            upd_res = await conn.execute(
+                text("UPDATE ai_model_providers SET provider_name = 'hijacked' WHERE id = :pid"),
+                {"pid": provider_id},
+            )
+            assert upd_res.rowcount == 0
+            del_res = await conn.execute(
+                text("DELETE FROM ai_model_providers WHERE id = :pid"),
+                {"pid": provider_id},
+            )
+            assert del_res.rowcount == 0
+
+        # 4. Missing tenant context MUST fail closed (0 rows visible)
+        async with engine.begin() as conn:
+            assert await conn.scalar(text("SELECT count(*) FROM ai_model_call_logs WHERE id = :id"), {"id": log_id}) == 0
+            assert (
+                await conn.scalar(text("SELECT count(*) FROM ai_model_providers WHERE id = :pid"), {"pid": provider_id})
+                == 0
+            )
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_live_pg16_rls_negative_control_detects_broken_policy() -> None:
+    """Negative control (T-01): on a disposable isolated probe table, disabling RLS MUST cause isolation check to fail."""
+    app_url = _require_live_pg16_url("AI_PG16_TEST_APP_URL")
+    owner_url = _require_live_pg16_url("AI_PG16_TEST_OWNER_URL")
+    probe_table = f"_qsr_t01_rls_probe_{uuid4().hex[:10]}"
+    tid_a = str(uuid4())
+    tid_b = str(uuid4())
+    row_id = str(uuid4())
+
+    owner_engine = create_async_engine(owner_url)
+    app_engine = create_async_engine(app_url)
+    try:
+        async with owner_engine.begin() as conn:
+            await conn.execute(
+                text(f"CREATE TABLE {probe_table} (id uuid PRIMARY KEY, tenant_id uuid NOT NULL, note text NOT NULL)")
+            )
+            await conn.execute(text(f"GRANT SELECT, INSERT, UPDATE, DELETE ON {probe_table} TO eaop_ai_app"))
+            await conn.execute(text(f"ALTER TABLE {probe_table} ENABLE ROW LEVEL SECURITY"))
+            await conn.execute(text(f"ALTER TABLE {probe_table} FORCE ROW LEVEL SECURITY"))
+            await conn.execute(
+                text(
+                    f"""
+                    CREATE POLICY rls_{probe_table} ON {probe_table}
+                    USING (tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid)
+                    WITH CHECK (tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid)
+                    """
+                )
+            )
+
+        # Insert as Tenant A via app role
+        async with app_engine.begin() as conn:
+            await conn.execute(text("SELECT set_config('app.current_tenant_id', :tid, true)"), {"tid": tid_a})
+            await conn.execute(
+                text(f"INSERT INTO {probe_table} (id, tenant_id, note) VALUES (:id, :tid, 'secret-a')"),
+                {"id": row_id, "tid": tid_a},
+            )
+
+        # With FORCE RLS intact, Tenant B sees 0 rows
+        async with app_engine.begin() as conn:
+            await conn.execute(text("SELECT set_config('app.current_tenant_id', :tid, true)"), {"tid": tid_b})
+            assert await conn.scalar(text(f"SELECT count(*) FROM {probe_table} WHERE id = :id"), {"id": row_id}) == 0
+
+        # Intentionally break RLS on the disposable probe table ONLY
+        async with owner_engine.begin() as conn:
+            await conn.execute(text(f"ALTER TABLE {probe_table} DISABLE ROW LEVEL SECURITY"))
+
+        # Isolation check MUST now detect the leak (count == 1), proving the test harness is NOT a false positive!
+        async with app_engine.begin() as conn:
+            await conn.execute(text("SELECT set_config('app.current_tenant_id', :tid, true)"), {"tid": tid_b})
+            leaked_count = await conn.scalar(
+                text(f"SELECT count(*) FROM {probe_table} WHERE id = :id"), {"id": row_id}
+            )
+            assert leaked_count == 1, "Negative control failed: broken RLS was not detected!"
+    finally:
+        try:
+            async with owner_engine.begin() as conn:
+                await conn.execute(text(f"DROP TABLE IF EXISTS {probe_table}"))
+        finally:
+            await app_engine.dispose()
+            await owner_engine.dispose()
