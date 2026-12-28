@@ -1,0 +1,67 @@
+# EAOP Phase 3.5 C3-04 — Isolated PostgreSQL 16 Physical Basebackup Restore Target Environment
+#
+# STRICT ISOLATION GUARANTEES:
+#   - Completely separate from logical restore target (`eaop-c3-pg-restore`) and all production instances
+#   - Independent Docker Compose project : eaop-c3-pg-phys-restore
+#   - Independent container              : eaop-c3-pg-phys-restore (runs as non-root UID/GID 999:999)
+#   - Independent bridge network         : eaop_c3_phys_restore_net
+#   - Independent named volume           : eaop_c3_phys_restore_data (populated from read-only C3-03 physical tar.gz)
+#   - Loopback-only host binding         : 127.0.0.1:15436 -> 5432
+#   - no-new-privileges, privileged=false, 512m memory / 1.0 CPU limits, json-file log rotation
+
+name: eaop-c3-pg-phys-restore
+
+services:
+  eaop-c3-pg-phys-restore:
+    image: postgres:16-bookworm
+    container_name: eaop-c3-pg-phys-restore
+    user: "999:999"
+    restart: unless-stopped
+    privileged: false
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      PGDATA: /var/lib/postgresql/data/pgdata
+      TZ: UTC
+    command:
+      - postgres
+      - -c
+      - max_connections=100
+      - -c
+      - shared_buffers=128MB
+      - -c
+      - archive_mode=off
+      - -c
+      - log_connections=off
+      - -c
+      - log_disconnections=off
+    ports:
+      - "127.0.0.1:15436:5432"
+    volumes:
+      - eaop_c3_phys_restore_data:/var/lib/postgresql/data
+    networks:
+      - eaop_c3_phys_restore_net
+    mem_limit: 512m
+    memswap_limit: 512m
+    cpus: 1.0
+    pids_limit: 256
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U c3_pg_admin -d postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+
+networks:
+  eaop_c3_phys_restore_net:
+    name: eaop_c3_phys_restore_net
+    driver: bridge
+
+volumes:
+  eaop_c3_phys_restore_data:
+    name: eaop_c3_phys_restore_data

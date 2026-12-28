@@ -1,0 +1,187 @@
+{
+  "source_baseline_generated_utc": "2026-12-26T02:17:33Z",
+  "logical_restore_generated_utc": "2026-12-26T07:11:49Z",
+  "physical_restore_generated_utc": "2026-12-26T07:21:37Z",
+  "logical_restore_vs_c303": {
+    "matched": true,
+    "discrepancies": [],
+    "total_source_rows": 94,
+    "total_restored_rows": 94,
+    "data_completeness_pct": 100.0,
+    "databases": {
+      "eaop_iam": {
+        "all_matched": true,
+        "checks": {
+          "schemas": true,
+          "table_count": true,
+          "total_rows": true,
+          "table_row_counts": true,
+          "index_count": true,
+          "constraint_count": true,
+          "rls_enabled_tables": true,
+          "force_rls_tables": true,
+          "rls_policy_count": true,
+          "rls_policies": true,
+          "append_only_trigger_count": true,
+          "alembic_revisions": true
+        },
+        "source_rows": 42,
+        "restored_rows": 42,
+        "table_count": 18,
+        "index_count": 69,
+        "constraint_count": 56,
+        "force_rls_tables": 11,
+        "append_only_trigger_count": 2,
+        "alembic_revisions": {
+          "alembic_version": "0001_init_eaop_iam"
+        }
+      },
+      "eaop_ai": {
+        "all_matched": true,
+        "checks": {
+          "schemas": true,
+          "table_count": true,
+          "total_rows": true,
+          "table_row_counts": true,
+          "index_count": true,
+          "constraint_count": true,
+          "rls_enabled_tables": true,
+          "force_rls_tables": true,
+          "rls_policy_count": true,
+          "rls_policies": true,
+          "append_only_trigger_count": true,
+          "alembic_revisions": true
+        },
+        "source_rows": 22,
+        "restored_rows": 22,
+        "table_count": 19,
+        "index_count": 52,
+        "constraint_count": 37,
+        "force_rls_tables": 17,
+        "append_only_trigger_count": 4,
+        "alembic_revisions": {
+          "alembic_version": "0001_init_model_gateway",
+          "alembic_version_agent": "0002_init_agent_engine"
+        }
+      },
+      "reconcilex": {
+        "all_matched": true,
+        "checks": {
+          "schemas": true,
+          "table_count": true,
+          "total_rows": true,
+          "table_row_counts": true,
+          "index_count": true,
+          "constraint_count": true,
+          "rls_enabled_tables": true,
+          "force_rls_tables": true,
+          "rls_policy_count": true,
+          "rls_policies": true,
+          "append_only_trigger_count": true,
+          "alembic_revisions": true
+        },
+        "source_rows": 30,
+        "restored_rows": 30,
+        "table_count": 32,
+        "index_count": 112,
+        "constraint_count": 117,
+        "force_rls_tables": 29,
+        "append_only_trigger_count": 5,
+        "alembic_revisions": {
+          "alembic_version": "0005_add_iam_identity_mapping"
+        }
+      }
+    }
+  },
+  "physical_restore_vs_c303": {
+    "matched": true,
+    "discrepancies": [],
+    "total_source_rows": 94,
+    "total_restored_rows": 94,
+    "data_completeness_pct": 100.0,
+    "databases": {
+      "eaop_iam": {
+        "all_matched": true,
+        "checks": {
+          "schemas": true,
+          "table_count": true,
+          "total_rows": true,
+          "table_row_counts": true,
+          "index_count": true,
+          "constraint_count": true,
+          "rls_enabled_tables": true,
+          "force_rls_tables": true,
+          "rls_policy_count": true,
+          "rls_policies": true,
+          "append_only_trigger_count": true,
+          "alembic_revisions": true
+        },
+        "source_rows": 42,
+        "restored_rows": 42,
+        "table_count": 18,
+        "index_count": 69,
+        "constraint_count": 56,
+        "force_rls_tables": 11,
+        "append_only_trigger_count": 2,
+        "alembic_revisions": {
+          "alembic_version": "0001_init_eaop_iam"
+        }
+      },
+      "eaop_ai": {
+        "all_matched": true,
+        "checks": {
+          "schemas": true,
+          "table_count": true,
+          "total_rows": true,
+          "table_row_counts": true,
+          "index_count": true,
+          "constraint_count": true,
+          "rls_enabled_tables": true,
+          "force_rls_tables": true,
+          "rls_policy_count": true,
+          "rls_policies": true,
+          "append_only_trigger_count": 4,
+          "alembic_revisions": true
+        },
+        "source_rows": 22,
+        "restored_rows": 22,
+        "table_count": 19,
+        "index_count": 52,
+        "constraint_count": 37,
+        "force_rls_tables": 17,
+        "append_only_trigger_count": 4,
+        "alembic_revisions": {
+          "alembic_version": "0001_init_model_gateway",
+          "alembic_version_agent": "0002_init_agent_engine"
+        }
+      },
+      "reconcilex": {
+        "all_matched": true,
+        "checks": {
+          "schemas": true,
+          "table_count": true,
+          "total_rows": true,
+          "table_row_counts": true,
+          "index_count": true,
+          "constraint_count": true,
+          "rls_enabled_tables": true,
+          "force_rls_tables": true,
+          "rls_policy_count": true,
+          "rls_policies": true,
+          "append_only_trigger_count": true,
+          "alembic_revisions": true
+        },
+        "source_rows": 30,
+        "restored_rows": 30,
+        "table_count": 32,
+        "index_count": 112,
+        "constraint_count": 117,
+        "force_rls_tables": 29,
+        "append_only_trigger_count": 5,
+        "alembic_revisions": {
+          "alembic_version": "0005_add_iam_identity_mapping"
+        }
+      }
+    }
+  }
+}

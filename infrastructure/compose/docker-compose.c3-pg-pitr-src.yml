@@ -1,0 +1,98 @@
+# EAOP Phase 3.5 C3-06 — Isolated PostgreSQL 16 Continuous WAL Archiving Source Environment
+#
+# STRICT ISOLATION & C2R INFRASTRUCTURE ALIGNMENT:
+#   - Independent Docker Compose project : eaop-c3-pg-pitr-src
+#   - Independent container              : eaop-c3-pg-pitr-src (non-root UID/GID 999:999)
+#   - Independent bridge network         : eaop_c3_pitr_net (zero production network attachment)
+#   - Independent PGDATA volume          : eaop_c3_pitr_src_data
+#   - Independent WAL archive volume     : eaop_c3_pitr_wal_archive (separated from PGDATA)
+#   - Loopback-only host binding         : 127.0.0.1:15438 -> 5432
+#   - Security & resource limits         : privileged=false, no-new-privileges, 512m / 1.0 CPU, json-file (10m x 5)
+#   - Continuous WAL archiving           : wal_level=replica, archive_mode=on, archive_timeout=60, atomic + SHA256 sidecar
+#
+# Usage (ephemeral isolated credentials via .env with chmod 600, never committed to Git):
+#   docker compose -p eaop-c3-pg-pitr-src -f docker-compose.c3-pg-pitr-src.yml --env-file .env.c3-pitr up -d
+
+name: eaop-c3-pg-pitr-src
+
+services:
+  eaop-c3-pg-pitr-src:
+    image: postgres:16-bookworm
+    container_name: eaop-c3-pg-pitr-src
+    user: "999:999"
+    restart: unless-stopped
+    privileged: false
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      POSTGRES_USER: ${C3_PITR_SUPERUSER:-c3_pitr_admin}
+      POSTGRES_PASSWORD: ${C3_PITR_SUPERPASS:?C3_PITR_SUPERPASS must be provided via ephemeral env file}
+      POSTGRES_DB: postgres
+      PGDATA: /var/lib/postgresql/data/pgdata
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale=C.UTF-8"
+      TZ: UTC
+    command:
+      - postgres
+      - -c
+      - max_connections=100
+      - -c
+      - shared_buffers=128MB
+      - -c
+      - wal_level=replica
+      - -c
+      - max_wal_senders=4
+      - -c
+      - wal_compression=pglz
+      - -c
+      - archive_mode=on
+      - -c
+      - archive_timeout=60
+      - -c
+      - "archive_command=test ! -f /var/lib/postgresql/wal_archive/%f && cp %p /var/lib/postgresql/wal_archive/%f.tmp && (cd /var/lib/postgresql/wal_archive && sha256sum %f.tmp | sed 's/\\.tmp//' > %f.sha256.tmp && mv %f.sha256.tmp %f.sha256 && mv %f.tmp %f)"
+      - -c
+      - fsync=on
+      - -c
+      - synchronous_commit=on
+      - -c
+      - full_page_writes=on
+      - -c
+      - checkpoint_timeout=5min
+      - -c
+      - log_checkpoints=on
+      - -c
+      - log_connections=off
+      - -c
+      - log_disconnections=off
+    ports:
+      - "127.0.0.1:15438:5432"
+    volumes:
+      - eaop_c3_pitr_src_data:/var/lib/postgresql/data
+      - eaop_c3_pitr_wal_archive:/var/lib/postgresql/wal_archive
+    networks:
+      - eaop_c3_pitr_net
+    mem_limit: 512m
+    memswap_limit: 512m
+    cpus: 1.0
+    pids_limit: 256
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${C3_PITR_SUPERUSER:-c3_pitr_admin} -d postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+
+networks:
+  eaop_c3_pitr_net:
+    name: eaop_c3_pitr_net
+    driver: bridge
+
+volumes:
+  eaop_c3_pitr_src_data:
+    name: eaop_c3_pitr_src_data
+  eaop_c3_pitr_wal_archive:
+    name: eaop_c3_pitr_wal_archive
