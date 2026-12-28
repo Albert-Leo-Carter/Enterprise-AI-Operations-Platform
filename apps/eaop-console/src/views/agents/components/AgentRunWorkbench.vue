@@ -89,38 +89,70 @@
         <h4>人工介入审批队列（HITL · 强制 SoD 禁自批）</h4>
         <el-button size="small" link type="primary" @click="emit('refresh')">刷新审批</el-button>
       </div>
-      <el-table :data="approvals" border size="small" empty-text="当前租户暂无待处理或历史人工审批单">
-        <el-table-column prop="tool_name" label="高风险工具" width="170">
-          <template #default="{ row }">
-            <code class="eaop-code-pill">{{ row.tool_name }}</code>
-          </template>
-        </el-table-column>
-        <el-table-column prop="risk_level" label="风险" width="85">
-          <template #default="{ row }">
-            <el-tag size="small" type="danger">{{ row.risk_level }}</el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column prop="reason" label="拦截原因" min-width="200" show-overflow-tooltip />
-        <el-table-column prop="status" label="状态" width="105">
-          <template #default="{ row }">
-            <el-tag size="small" :type="row.status === 'APPROVED' ? 'success' : row.status === 'PENDING' ? 'warning' : 'danger'">
-              {{ row.status }}
-            </el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column label="时间" width="155">
-          <template #default="{ row }">{{ formatDateTime(row.created_at) }}</template>
-        </el-table-column>
-        <el-table-column v-if="canApprove" label="审批操作" width="150" fixed="right">
-          <template #default="{ row }">
-            <template v-if="row.status === 'PENDING'">
-              <el-button size="small" link type="success" @click="handleReview(row, 'APPROVED')">批准并续跑</el-button>
-              <el-button size="small" link type="danger" @click="handleReview(row, 'REJECTED')">驳回</el-button>
+      <div class="approval-table-scroll">
+        <el-table
+          :data="approvals"
+          border
+          size="small"
+          class="hitl-approval-table"
+          style="width: 100%"
+          empty-text="当前租户暂无待处理或历史人工审批单"
+        >
+          <el-table-column prop="tool_name" label="高风险工具" min-width="185">
+            <template #default="{ row }">
+              <el-tooltip :content="row.tool_name" placement="top" :show-after="200">
+                <code class="eaop-code-pill hitl-tool-pill">{{ row.tool_name }}</code>
+              </el-tooltip>
             </template>
-            <span v-else class="muted">已处理</span>
-          </template>
-        </el-table-column>
-      </el-table>
+          </el-table-column>
+          <el-table-column prop="risk_level" label="风险" width="84" align="center">
+            <template #default="{ row }">
+              <el-tag size="small" type="danger">{{ row.risk_level }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column prop="reason" label="拦截原因" min-width="240">
+            <template #default="{ row }">
+              <el-tooltip
+                :content="row.reason || '—'"
+                placement="top"
+                :show-after="200"
+                :disabled="!row.reason"
+                popper-class="hitl-reason-tooltip"
+              >
+                <span class="hitl-reason-text">{{ row.reason || '—' }}</span>
+              </el-tooltip>
+            </template>
+          </el-table-column>
+          <el-table-column prop="status" label="状态" width="110" align="center">
+            <template #default="{ row }">
+              <el-tag size="small" :type="row.status === 'APPROVED' ? 'success' : row.status === 'PENDING' ? 'warning' : 'danger'">
+                {{ row.status }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="时间" width="160">
+            <template #default="{ row }">
+              <span class="tabular-num">{{ formatDateTime(row.created_at) }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column
+            v-if="canApprove"
+            label="审批操作"
+            width="184"
+            min-width="184"
+            fixed="right"
+            class-name="hitl-action-col"
+          >
+            <template #default="{ row }">
+              <div v-if="row.status === 'PENDING'" class="hitl-action-btns">
+                <el-button size="small" link type="success" @click="handleReview(row, 'APPROVED')">批准并续跑</el-button>
+                <el-button size="small" link type="danger" @click="handleReview(row, 'REJECTED')">驳回</el-button>
+              </div>
+              <span v-else class="muted">已处理</span>
+            </template>
+          </el-table-column>
+        </el-table>
+      </div>
     </div>
   </div>
 </template>
@@ -307,6 +339,46 @@ async function handleReview(ap: AgentApprovalRecord, decision: 'APPROVED' | 'REJ
 .muted {
   color: var(--eaop-text-muted);
   font-size: 12px;
+}
+.approval-table-scroll {
+  width: 100%;
+  overflow-x: auto;
+}
+.hitl-tool-pill {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+.hitl-reason-text {
+  display: block;
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hitl-action-btns {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 10px;
+  white-space: nowrap;
+}
+.hitl-action-btns :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+.hitl-approval-table :deep(td.el-table-fixed-column--right),
+.hitl-approval-table :deep(td.hitl-action-col) {
+  background-color: var(--eaop-bg-elevated) !important;
+  box-shadow: -10px 0 16px -10px rgba(2, 6, 23, 0.92);
+}
+.hitl-approval-table :deep(th.el-table-fixed-column--right),
+.hitl-approval-table :deep(th.hitl-action-col),
+.hitl-approval-table :deep(tr.hover-row > td.el-table-fixed-column--right),
+.hitl-approval-table :deep(tr:hover > td.el-table-fixed-column--right) {
+  background-color: var(--eaop-bg-surface) !important;
 }
 @media (max-width: 980px) {
   .wb-grid {

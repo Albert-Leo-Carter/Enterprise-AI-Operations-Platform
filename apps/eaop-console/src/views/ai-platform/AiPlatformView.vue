@@ -105,7 +105,7 @@
           <ProvidersPanel :providers="providers" :can-manage="canManage" @refresh="loadAll" />
         </el-tab-pane>
 
-        <el-tab-pane label="2. 模型注册中心" name="models">
+        <el-tab-pane label="2. 模型注册中心" name="models" lazy>
           <ModelsRegistryPanel
             :models="models"
             :providers="providers"
@@ -114,7 +114,7 @@
           />
         </el-tab-pane>
 
-        <el-tab-pane label="3. 模型路由策略" name="routing">
+        <el-tab-pane label="3. 模型路由策略" name="routing" lazy>
           <RoutingPoliciesPanel
             :policies="policies"
             :models="models"
@@ -123,7 +123,7 @@
           />
         </el-tab-pane>
 
-        <el-tab-pane label="4. API Key 保险库" name="keys">
+        <el-tab-pane label="4. API Key 保险库" name="keys" lazy>
           <ApiKeysPanel
             :api-keys="apiKeys"
             :key-audits="keyAudits"
@@ -143,19 +143,19 @@
           />
         </el-tab-pane>
 
-        <el-tab-pane label="7. 模型健康监控" name="health">
+        <el-tab-pane label="7. 模型健康监控" name="health" lazy>
           <HealthMonitorPanel :snapshot="healthSnapshot" @refresh="loadHealthOnly" />
         </el-tab-pane>
 
-        <el-tab-pane label="8. 调用日志" name="logs">
+        <el-tab-pane label="8. 调用日志" name="logs" lazy>
           <CallLogsPanel :logs-page="callLogs" @query="loadCallLogs" />
         </el-tab-pane>
 
-        <el-tab-pane label="9. 租户配额管理" name="quotas">
+        <el-tab-pane label="9. 租户配额管理" name="quotas" lazy>
           <QuotasPanel :quotas="quotas" :can-manage="canManage" @refresh="loadAll" />
         </el-tab-pane>
 
-        <el-tab-pane label="在线推理 / SSE 调测" name="playground">
+        <el-tab-pane label="在线推理 / SSE 调测" name="playground" lazy>
           <InvokePlaygroundPanel
             :models="models"
             :policies="policies"

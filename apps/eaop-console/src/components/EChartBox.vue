@@ -9,7 +9,7 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import * as echarts from 'echarts'
 import type { ECharts, EChartsOption } from 'echarts'
 import { EAOP_ECHARTS_THEME_NAME, registerEaopChartTheme } from '@/styles/echartsTheme'
@@ -33,46 +33,160 @@ const props = withDefaults(
 const containerRef = ref<HTMLDivElement | null>(null)
 let chartInstance: ECharts | null = null
 let observer: ResizeObserver | null = null
+let observedEl: HTMLDivElement | null = null
+let rafId: number | null = null
+let lastWidth = 0
+let lastHeight = 0
+let isUnmounted = false
 
-function renderChart() {
-  if (props.empty || !props.option || !containerRef.value) return
-  registerEaopChartTheme()
-  if (!chartInstance) {
-    chartInstance = echarts.init(containerRef.value, EAOP_ECHARTS_THEME_NAME)
+function cancelPendingFrame(): void {
+  if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(rafId)
   }
-  chartInstance.setOption(props.option, true)
+  rafId = null
 }
 
-onMounted(() => {
-  renderChart()
-  if (typeof ResizeObserver !== 'undefined' && containerRef.value) {
-    observer = new ResizeObserver(() => {
-      requestAnimationFrame(() => {
-        chartInstance?.resize()
-      })
-    })
-    observer.observe(containerRef.value)
+function detachObserver(): void {
+  if (observer) {
+    observer.disconnect()
+    observer = null
   }
-})
+  observedEl = null
+}
+
+function disposeChart(): void {
+  cancelPendingFrame()
+  if (chartInstance) {
+    chartInstance.dispose()
+    chartInstance = null
+  }
+  lastWidth = 0
+  lastHeight = 0
+}
+
+function syncChart(forceSetOption: boolean): void {
+  if (isUnmounted || props.empty || !props.option) return
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+  const el = containerRef.value
+  if (!el || !el.isConnected) return
+
+  const width = Math.floor(el.clientWidth)
+  const height = Math.floor(el.clientHeight)
+  // Guard against hidden Tabs / collapsed containers reporting 0x0 dimensions
+  if (width <= 0 || height <= 0) return
+
+  registerEaopChartTheme()
+  if (!chartInstance || chartInstance.getDom() !== el) {
+    if (chartInstance) {
+      chartInstance.dispose()
+    }
+    chartInstance = echarts.init(el, EAOP_ECHARTS_THEME_NAME, { width, height })
+    lastWidth = width
+    lastHeight = height
+    chartInstance.setOption(props.option, true)
+    return
+  }
+
+  if (forceSetOption) {
+    chartInstance.setOption(props.option, true)
+  }
+
+  // Deduplicate identical dimensions to prevent ResizeObserver feedback loops
+  if (width !== lastWidth || height !== lastHeight) {
+    lastWidth = width
+    lastHeight = height
+    chartInstance.resize({ width, height })
+  }
+}
+
+function scheduleSync(forceSetOption: boolean): void {
+  if (isUnmounted || props.empty || !props.option) return
+  cancelPendingFrame()
+  if (typeof requestAnimationFrame === 'function') {
+    rafId = requestAnimationFrame(() => {
+      rafId = null
+      syncChart(forceSetOption)
+    })
+  } else {
+    syncChart(forceSetOption)
+  }
+}
+
+function attachObserver(el: HTMLDivElement | null): void {
+  if (!el || props.empty) {
+    detachObserver()
+    return
+  }
+  if (observedEl === el && observer) return
+  detachObserver()
+  if (typeof ResizeObserver === 'undefined') return
+
+  observer = new ResizeObserver((entries) => {
+    if (isUnmounted || props.empty) return
+    const entry = entries[entries.length - 1]
+    const width = Math.floor(entry ? entry.contentRect.width : el.clientWidth)
+    const height = Math.floor(entry ? entry.contentRect.height : el.clientHeight)
+    if (width <= 0 || height <= 0) return
+    if (chartInstance && width === lastWidth && height === lastHeight) return
+    scheduleSync(false)
+  })
+  observer.observe(el)
+  observedEl = el
+}
+
+function handleVisibilityChange(): void {
+  if (isUnmounted) return
+  if (document.visibilityState === 'visible') {
+    scheduleSync(false)
+  }
+}
 
 watch(
-  () => [props.option, props.empty],
-  () => {
-    if (props.empty) {
-      chartInstance?.dispose()
-      chartInstance = null
-    } else {
-      setTimeout(renderChart, 0)
+  containerRef,
+  (el) => {
+    if (!el) {
+      detachObserver()
+      disposeChart()
+      return
     }
+    attachObserver(el)
+    scheduleSync(true)
+  },
+  { flush: 'post' }
+)
+
+watch(
+  () => [props.option, props.empty] as const,
+  async ([, isEmpty]) => {
+    if (isEmpty) {
+      detachObserver()
+      disposeChart()
+      return
+    }
+    await nextTick()
+    attachObserver(containerRef.value)
+    scheduleSync(true)
   },
   { deep: true }
 )
 
+onMounted(() => {
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+  }
+  if (!props.empty && containerRef.value) {
+    attachObserver(containerRef.value)
+    scheduleSync(true)
+  }
+})
+
 onBeforeUnmount(() => {
-  observer?.disconnect()
-  observer = null
-  chartInstance?.dispose()
-  chartInstance = null
+  isUnmounted = true
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', handleVisibilityChange)
+  }
+  detachObserver()
+  disposeChart()
 })
 </script>
 
