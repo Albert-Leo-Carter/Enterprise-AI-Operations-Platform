@@ -1,0 +1,35 @@
+# Isolated Redis 7 Test Stack for EAOP Phase 3.5 C1 Reliability Verification
+# Completely separate network, volume, container name, and loopback port (127.0.0.1:6391).
+# NEVER touches eaop-iam-redis, eaop_iam_net, or any production volume.
+
+name: eaop-c1-redis-test
+
+services:
+  redis-c1-test:
+    image: redis:7-alpine
+    container_name: eaop-redis-c1-test
+    command: ["redis-server", "/usr/local/etc/redis/redis.conf"]
+    mem_limit: 512m
+    ports:
+      - "127.0.0.1:6391:6379"
+    volumes:
+      - eaop_c1_redis_test_data:/data
+      - ./redis.conf:/usr/local/etc/redis/redis.conf:ro
+      - ${C1_ACL_FILE:?C1_ACL_FILE must point to rendered chmod-600 users.acl}:/usr/local/etc/redis/users.acl:ro
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"${C1_ADMIN_PASSWORD:?C1_ADMIN_PASSWORD required}\" redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - eaop_c1_redis_test_net
+    restart: unless-stopped
+
+networks:
+  eaop_c1_redis_test_net:
+    name: eaop_c1_redis_test_net
+    driver: bridge
+
+volumes:
+  eaop_c1_redis_test_data:
+    name: eaop_c1_redis_test_data

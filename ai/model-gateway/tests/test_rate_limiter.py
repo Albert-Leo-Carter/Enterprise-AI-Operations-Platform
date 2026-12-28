@@ -238,13 +238,150 @@ async def test_request_payload_size_guard_returns_413(client: AsyncClient, rs256
 
 
 @pytest.mark.asyncio
+async def test_redis_disconnect_resets_pool_and_recovers_on_reconnect() -> None:
+    """Verify GatewayRateLimiter drops dead Redis sockets, degrades safely, and auto-reconnects when Redis returns."""
+    from redis.exceptions import ConnectionError as RedisConnError
+
+    class _FlakyRedis:
+        def __init__(self, alive: bool) -> None:
+            self.alive = alive
+            self.closed = False
+            self.zsets: dict[str, dict[str, float]] = {}
+            self.counters: dict[str, int] = {}
+
+        async def ping(self) -> bool:
+            if not self.alive:
+                raise RedisConnError("Connection closed by server")
+            return True
+
+        async def aclose(self) -> None:
+            self.closed = True
+
+        def pipeline(self):
+            parent = self
+
+            class _Pipe:
+                def __init__(self) -> None:
+                    self.ops: list[tuple] = []
+
+                def zremrangebyscore(self, k: str, mn: str, mx: float):
+                    self.ops.append(("zrem", k, mx))
+                    return self
+
+                def zcard(self, k: str):
+                    self.ops.append(("zcard", k))
+                    return self
+
+                def zadd(self, k: str, mapping: dict[str, float]):
+                    self.ops.append(("zadd", k, mapping))
+                    return self
+
+                def pexpire(self, k: str, ms: int):
+                    self.ops.append(("pexpire", k, ms))
+                    return self
+
+                async def execute(self):
+                    if not parent.alive:
+                        raise RedisConnError("Broken pipe during Redis restart")
+                    out = []
+                    for op in self.ops:
+                        if op[0] == "zrem":
+                            z = parent.zsets.get(op[1], {})
+                            for m in [k for k, s in z.items() if s <= op[2]]:
+                                del z[m]
+                            out.append(0)
+                        elif op[0] == "zcard":
+                            out.append(len(parent.zsets.get(op[1], {})))
+                        elif op[0] == "zadd":
+                            parent.zsets.setdefault(op[1], {}).update(op[2])
+                            out.append(len(op[2]))
+                        elif op[0] == "pexpire":
+                            out.append(True)
+                    return out
+
+            return _Pipe()
+
+        async def zremrangebyscore(self, k: str, _mn: str, mx: float) -> int:
+            if not self.alive:
+                raise RedisConnError("Broken pipe")
+            return 0
+
+        async def zrange(self, k: str, _s: int, _e: int) -> list[str]:
+            if not self.alive:
+                raise RedisConnError("Broken pipe")
+            return list(self.zsets.get(k, {}).keys())
+
+        async def incr(self, k: str) -> int:
+            if not self.alive:
+                raise RedisConnError("Broken pipe")
+            self.counters[k] = self.counters.get(k, 0) + 1
+            return self.counters[k]
+
+        async def decr(self, k: str) -> int:
+            if not self.alive:
+                raise RedisConnError("Broken pipe")
+            self.counters[k] = self.counters.get(k, 0) - 1
+            return self.counters[k]
+
+        async def expire(self, k: str, sec: int) -> bool:
+            return True
+
+        async def set(self, k: str, val: int, ex: int = 60) -> bool:
+            self.counters[k] = val
+            return True
+
+    clients = [_FlakyRedis(alive=False), _FlakyRedis(alive=False), _FlakyRedis(alive=True)]
+    idx = {"n": 0}
+    limiter = GatewayRateLimiter(redis_url="redis://127.0.0.1:6391/1", key_prefix="eaop:ai:gateway:")
+
+    def _factory():
+        if limiter._redis is None:
+            limiter._redis = clients[min(idx["n"], len(clients) - 1)]
+            idx["n"] += 1
+        return limiter._redis
+
+    limiter._get_redis = _factory  # type: ignore[method-assign]
+    spec = [QuotaCheckSpec(scope_label="tenant:flaky", scope_key="tenant:flaky", rpm_limit=5, tpm_limit=5000, max_concurrency=2)]
+
+    # 1. Both attempts down -> drops stale sockets and degrades gracefully to in-memory fallback
+    keys_fb = await limiter.acquire(spec, request_id="fb-1", estimated_tokens=100)
+    assert limiter.last_backend == "memory_fallback"
+    assert clients[0].closed is True and clients[1].closed is True
+    await limiter.release(keys_fb)
+
+    # 2. Redis comes back -> next acquire + health check transparently reconnects to live Redis!
+    keys_live = await limiter.acquire(spec, request_id="live-rec-1", estimated_tokens=100)
+    assert limiter.last_backend == "redis"
+    await limiter.release(keys_live)
+    health = await limiter.check_health()
+    assert health == {"status": "ok", "connected": True}
+
+
+@pytest.mark.asyncio
 @pytest.mark.skipif(not os.getenv("AI_REDIS7_TEST_URL"), reason="Live Redis 7 test requires AI_REDIS7_TEST_URL")
 async def test_live_redis7_sliding_window_and_acl_prefix() -> None:
     redis_url = os.environ["AI_REDIS7_TEST_URL"]
     limiter = GatewayRateLimiter(redis_url=redis_url, key_prefix="eaop:ai:gateway:")
     scope = f"live-ci:{uuid4().hex[:8]}"
     spec = [QuotaCheckSpec(scope_label=scope, scope_key=scope, rpm_limit=1, tpm_limit=5000, max_concurrency=2)]
-    conc = await limiter.acquire(spec, request_id="live-1", estimated_tokens=100)
-    await limiter.release(conc)
-    with pytest.raises(RateLimitExceededError):
-        await limiter.acquire(spec, request_id="live-2", estimated_tokens=100)
+    try:
+        health = await limiter.check_health()
+        assert health == {"status": "ok", "connected": True}
+        conc = await limiter.acquire(spec, request_id="live-1", estimated_tokens=100)
+        assert limiter.last_backend == "redis"
+        await limiter.reconcile_actual_tokens(spec, request_id="live-1", estimated_tokens=100, actual_tokens=250)
+        await limiter.release(conc)
+        with pytest.raises(RateLimitExceededError):
+            await limiter.acquire(spec, request_id="live-2", estimated_tokens=100)
+    finally:
+        r = limiter._get_redis()
+        if r is not None:
+            try:
+                await r.delete(
+                    limiter.make_key("rpm", scope),
+                    limiter.make_key("tpm", scope),
+                    limiter.make_key("conc", scope),
+                )
+            except Exception:
+                pass
+        await limiter.reset_connection()

@@ -12,6 +12,7 @@ from app.core.config import get_settings
 from app.core.db import get_engine
 from app.core.errors import GatewayError
 from app.middleware.request_guard import RequestGuardMiddleware
+from app.routing.rate_limiter import get_rate_limiter
 from app.security.crypto import redact_secrets_in_text
 from app.telemetry.metrics import render_prometheus_metrics
 
@@ -61,11 +62,12 @@ def create_app() -> FastAPI:
                 await conn.execute(text("SELECT 1"))
         except Exception:
             db_status = "error"
+        redis_health = await get_rate_limiter().check_health()
         return {
             "status": "ready" if db_status == "ok" else "degraded",
             "service": settings.APP_NAME,
             "database": db_status,
-            "redis": "configured" if settings.REDIS_URL else "in_memory_fallback",
+            "redis": str(redis_health["status"]),
         }
 
     if settings.METRICS_ENABLED:

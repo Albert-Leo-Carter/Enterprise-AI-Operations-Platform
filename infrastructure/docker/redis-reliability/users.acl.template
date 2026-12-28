@@ -1,0 +1,4 @@
+user default on #REPLACE_WITH_SHA256_ADMIN_PASSWORD ~* &* +@all
+user eaop_iam_app on #REPLACE_WITH_SHA256_IAM_PASSWORD ~eaop:iam:* resetchannels -@all +ping +select +hello +client|setinfo +get +set +setex +del +exists +incr +incrby +expire +ttl +scan +multi +exec
+user eaop_ai_gw on #REPLACE_WITH_SHA256_GW_PASSWORD ~eaop:ai:gateway:* resetchannels -@all +ping +select +hello +client|setinfo +zremrangebyscore +zcard +zrange +zadd +incr +incrby +decr +decrby +set +get +del +ttl +pttl +expire +pexpire +multi +exec
+user eaop_ai_agent on #REPLACE_WITH_SHA256_AGENT_PASSWORD ~eaop:ai:agent:* resetchannels -@all +ping +select +hello +client|setinfo +set +get +del +exists +incr +incrby +decr +decrby +ttl +pttl +expire +pexpire +eval +evalsha +script|load
