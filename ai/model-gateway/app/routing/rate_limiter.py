@@ -68,36 +68,69 @@ class GatewayRateLimiter:
             )
         return self._redis
 
-    async def reset_connection(self) -> None:
-        """Drop a broken/stale Redis pool so the next request reconnects cleanly."""
+    async def reset_connection(self, expected_client: Any = None) -> None:
+        """Drop a broken/stale Redis pool safely without closing a newer healthy pool."""
+        if expected_client is not None and self._redis is not expected_client:
+            return
         client = self._redis
         self._redis = None
-        if client is not None and hasattr(client, "aclose"):
+        if client is not None:
             try:
-                await client.aclose()
+                if hasattr(client, "aclose"):
+                    await client.aclose()
+                elif hasattr(client, "close"):
+                    await client.close()
             except Exception:
-                pass
+                try:
+                    if hasattr(client, "close"):
+                        await client.close()
+                except Exception:
+                    pass
 
-    async def check_health(self) -> dict[str, Any]:
-        """Probe real Redis connectivity without ever exposing credentials."""
+    async def reset_redis_connection(self, expected_client: Any = None) -> None:
+        """Backward-compatible alias for C2R callers."""
+        await self.reset_connection(expected_client=expected_client)
+
+    async def probe_health(self, *, timeout_seconds: float = 2.0) -> tuple[str, str | None]:
+        """Execute a bounded Redis PING without exposing credentials (C2R readiness contract)."""
         if not self.redis_url or not self.redis_url.startswith(("redis://", "rediss://")):
-            return {"status": "in_memory_fallback", "connected": False}
+            return ("in_memory_fallback", None)
+        client = self._get_redis()
+        if client is None:
+            return ("in_memory_fallback", None)
+        try:
+            pong = await asyncio.wait_for(client.ping(), timeout=timeout_seconds)
+            if pong:
+                self._last_backend = "redis"
+                return ("ok", None)
+            await self.reset_connection(expected_client=client)
+            return ("error", "unexpected_ping_response")
+        except asyncio.TimeoutError:
+            await self.reset_connection(expected_client=client)
+            return ("error", "timeout")
+        except (AuthenticationError, NoPermissionError):
+            await self.reset_connection(expected_client=client)
+            return ("error", "auth_error")
+        except Exception as exc:
+            await self.reset_connection(expected_client=client)
+            cls_name = type(exc).__name__.lower()
+            if "auth" in cls_name or "noperm" in cls_name or "permission" in cls_name:
+                return ("error", "auth_error")
+            return ("error", "connection_error")
+
+    async def check_health(self, *, timeout_seconds: float = 2.0) -> dict[str, Any]:
+        """Probe real Redis connectivity with one transient reconnect retry (C1 contract)."""
         for attempt in range(2):
-            r = self._get_redis()
-            if r is None:
+            status, reason = await self.probe_health(timeout_seconds=timeout_seconds)
+            if status == "ok":
+                return {"status": "ok", "connected": True}
+            if status == "in_memory_fallback":
                 return {"status": "in_memory_fallback", "connected": False}
-            try:
-                if await r.ping():
-                    self._last_backend = "redis"
-                    return {"status": "ok", "connected": True}
-            except (AuthenticationError, NoPermissionError):
-                await self.reset_connection()
+            if reason == "auth_error":
                 return {"status": "auth_error", "connected": False}
-            except Exception:
-                await self.reset_connection()
-                if attempt == 0:
-                    continue
-                return {"status": "degraded", "connected": False}
+            if attempt == 0:
+                continue
+            return {"status": "degraded", "connected": False}
         return {"status": "degraded", "connected": False}
 
     def make_key(self, kind: str, scope_key: str) -> str:
@@ -317,3 +350,8 @@ def get_rate_limiter() -> GatewayRateLimiter:
     if _rate_limiter_singleton is None:
         _rate_limiter_singleton = GatewayRateLimiter()
     return _rate_limiter_singleton
+
+
+def reset_rate_limiter_for_tests(limiter: GatewayRateLimiter | None = None) -> None:
+    global _rate_limiter_singleton
+    _rate_limiter_singleton = limiter

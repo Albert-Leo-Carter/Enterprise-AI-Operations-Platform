@@ -1,0 +1,348 @@
+# EAOP C2-REMEDIATION Candidate Production Compose Blueprint — Project: reconcilex (9 resident containers)
+# Covers: C2R-03 (per-role HEALTHCHECK), C2R-04 (tiered log rotation), C2R-05 (observed-peak CPU/Mem/PIDs),
+#         C2R-06 (dynamic Docker DNS Nginx), C2R-07 (single unified versioned backend image for API + 4 Workers + Beat),
+#         C2R-08 (zero-credential-exposure Redis 7 healthcheck)
+# WARNING: Candidate blueprint ONLY. Do NOT apply to live CentOS VM without maintenance-window approval.
+
+name: reconcilex
+
+x-logging-high: &logging-high
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+x-logging-standard: &logging-standard
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  postgres:
+    image: ${RECONCILEX_PG_IMAGE:-postgres:16-bookworm}
+    container_name: reconcilex-postgres
+    restart: unless-stopped
+    mem_limit: 1024m
+    cpus: 1.0
+    pids_limit: 256
+    stop_grace_period: 30s
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-reconcilex}
+      POSTGRES_USER: ${POSTGRES_SUPERUSER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?POSTGRES_SUPERUSER_PASSWORD required}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./infra/vm-infra/init/01_init_roles.sh:/docker-entrypoint-initdb.d/01_init_roles.sh:ro
+    logging: *logging-standard
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_SUPERUSER:-postgres} -d ${POSTGRES_DB:-reconcilex}"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    networks:
+      - backend_net
+
+  redis:
+    image: ${RECONCILEX_REDIS_IMAGE:-redis:7-alpine}
+    container_name: reconcilex-redis
+    restart: unless-stopped
+    mem_limit: 512m
+    cpus: 0.5
+    pids_limit: 128
+    stop_grace_period: 15s
+    command: ["redis-server", "/usr/local/etc/redis/redis.conf"]
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - redis_data:/data
+      - ./redis-config/redis-reconcilex.c2r.conf:/usr/local/etc/redis/redis.conf:ro
+      - ./redis-config/users.acl:/usr/local/etc/redis/users.acl:ro
+      - ./redis-config/eaop_redis_healthcheck.sh:/usr/local/bin/eaop_redis_healthcheck.sh:ro
+      - ./redis-config/healthcheck.pass:/run/secrets/redis_healthcheck_pass:ro
+    tmpfs:
+      - /run/redis:uid=999,gid=1000,mode=0700
+    logging: *logging-standard
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/eaop_redis_healthcheck.sh"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - backend_net
+
+  api:
+    image: ${RECONCILEX_BACKEND_IMAGE:?RECONCILEX_BACKEND_IMAGE immutable hybrid tag required}
+    container_name: reconcilex-api
+    restart: unless-stopped
+    user: "10001:10001"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 1024m
+    cpus: 1.0
+    pids_limit: 128
+    stop_grace_period: 20s
+    env_file:
+      - .env
+    environment:
+      COLD_ARCHIVE_ROOT: /app/cold_archive
+      PROMETHEUS_MULTIPROC_DIR: /tmp/rx_prom
+    command: ["sh", "-c", "rm -rf /tmp/rx_prom && mkdir -p /tmp/rx_prom && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2 --proxy-headers --forwarded-allow-ips '*'"]
+    volumes:
+      - shared_storage:/app/storage
+      - cold_archive:/app/cold_archive
+    logging: *logging-high
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import json, urllib.request; r=urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3); d=json.loads(r.read().decode()); assert r.status==200 and d.get('status')=='ready'\""]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    networks:
+      - backend_net
+      - eaop_iam_net
+
+  nginx:
+    image: ${RECONCILEX_NGINX_IMAGE:-nginx:1.27-alpine}
+    container_name: reconcilex-nginx
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+      - NET_BIND_SERVICE
+    mem_limit: 128m
+    cpus: 0.5
+    pids_limit: 128
+    stop_grace_period: 10s
+    ports:
+      - "${RECONCILEX_BIND_HOST:-0.0.0.0}:8088:80"
+    volumes:
+      - ./reconcilex.nginx.hardened.conf:/etc/nginx/conf.d/default.conf:ro
+      - frontend_dist:/usr/share/nginx/html:ro
+    logging: *logging-standard
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/healthz || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      - frontend_net
+      - backend_net
+
+  worker-ingest:
+    image: ${RECONCILEX_BACKEND_IMAGE:?RECONCILEX_BACKEND_IMAGE immutable hybrid tag required}
+    container_name: reconcilex-worker-ingest
+    restart: unless-stopped
+    user: "10001:10001"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 1024m
+    cpus: 1.0
+    pids_limit: 128
+    stop_grace_period: 30s
+    env_file:
+      - .env
+    command: ["celery", "-A", "app.tasks.celery_app:celery_app", "worker", "-Q", "q_ingest", "-c", "4", "-l", "info", "-n", "ingest@%h"]
+    volumes:
+      - shared_storage:/app/storage
+    logging: *logging-high
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A app.tasks.celery_app:celery_app inspect ping -d ingest@$$HOSTNAME --timeout=5 | grep -q pong"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 25s
+    networks:
+      - backend_net
+
+  worker-reconcile:
+    image: ${RECONCILEX_BACKEND_IMAGE:?RECONCILEX_BACKEND_IMAGE immutable hybrid tag required}
+    container_name: reconcilex-worker-reconcile
+    restart: unless-stopped
+    user: "10001:10001"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 4096m
+    cpus: 2.0
+    pids_limit: 128
+    stop_grace_period: 60s
+    env_file:
+      - .env
+    command: ["celery", "-A", "app.tasks.celery_app:celery_app", "worker", "-Q", "q_reconcile", "-c", "2", "-l", "info", "-n", "reconcile@%h"]
+    volumes:
+      - shared_storage:/app/storage
+      - duckdb_tmp:/app/duckdb_tmp
+    logging: *logging-standard
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A app.tasks.celery_app:celery_app inspect ping -d reconcile@$$HOSTNAME --timeout=5 | grep -q pong"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 25s
+    networks:
+      - backend_net
+
+  worker-ai:
+    image: ${RECONCILEX_BACKEND_IMAGE:?RECONCILEX_BACKEND_IMAGE immutable hybrid tag required}
+    container_name: reconcilex-worker-ai
+    restart: unless-stopped
+    user: "10001:10001"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 1024m
+    cpus: 1.0
+    pids_limit: 128
+    stop_grace_period: 30s
+    env_file:
+      - .env
+    command: ["celery", "-A", "app.tasks.celery_app:celery_app", "worker", "-Q", "q_ai_analysis", "-c", "4", "-l", "info", "-n", "ai@%h"]
+    volumes:
+      - shared_storage:/app/storage
+    logging: *logging-standard
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A app.tasks.celery_app:celery_app inspect ping -d ai@$$HOSTNAME --timeout=5 | grep -q pong"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 25s
+    networks:
+      - backend_net
+
+  worker-reverify:
+    image: ${RECONCILEX_BACKEND_IMAGE:?RECONCILEX_BACKEND_IMAGE immutable hybrid tag required}
+    container_name: reconcilex-worker-reverify
+    restart: unless-stopped
+    user: "10001:10001"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 1024m
+    cpus: 1.0
+    pids_limit: 128
+    stop_grace_period: 30s
+    env_file:
+      - .env
+    environment:
+      COLD_ARCHIVE_ROOT: /app/cold_archive
+    command: ["celery", "-A", "app.tasks.celery_app:celery_app", "worker", "-Q", "q_reverify", "-c", "4", "-l", "info", "-n", "reverify@%h"]
+    volumes:
+      - shared_storage:/app/storage
+      - cold_archive:/app/cold_archive
+    logging: *logging-high
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A app.tasks.celery_app:celery_app inspect ping -d reverify@$$HOSTNAME --timeout=5 | grep -q pong"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 25s
+    networks:
+      - backend_net
+
+  celery-beat:
+    image: ${RECONCILEX_BACKEND_IMAGE:?RECONCILEX_BACKEND_IMAGE immutable hybrid tag required}
+    container_name: reconcilex-celery-beat
+    restart: unless-stopped
+    user: "10001:10001"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 512m
+    cpus: 0.5
+    pids_limit: 64
+    stop_grace_period: 20s
+    env_file:
+      - .env
+    command: ["celery", "-A", "app.tasks.celery_app:celery_app", "beat", "-l", "info", "--schedule=/tmp/celerybeat-schedule"]
+    logging: *logging-high
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import glob, os; assert any(b'celery' in open(p,'rb').read() and b'beat' in open(p,'rb').read() for p in glob.glob('/proc/[0-9]*/cmdline') if os.path.exists(p)); from app.tasks.celery_app import celery_app; conn=celery_app.connection(); conn.ensure_connection(max_retries=1, timeout=3); conn.release()\""]
+      interval: 30s
+      timeout: 8s
+      retries: 3
+      start_period: 20s
+    networks:
+      - backend_net
+
+volumes:
+  pg_data:
+    external: true
+    name: reconcilex_pg_data
+  redis_data:
+    external: true
+    name: reconcilex_redis_data
+  shared_storage:
+    external: true
+    name: reconcilex_shared_storage
+  cold_archive:
+    external: true
+    name: reconcilex_cold_archive
+  duckdb_tmp:
+    external: true
+    name: reconcilex_duckdb_tmp
+  frontend_dist:
+    external: true
+    name: reconcilex_frontend_dist
+
+networks:
+  frontend_net:
+    external: true
+    name: reconcilex_frontend_net
+  backend_net:
+    external: true
+    name: reconcilex_backend_net
+  eaop_iam_net:
+    external: true
+    name: eaop_iam_net

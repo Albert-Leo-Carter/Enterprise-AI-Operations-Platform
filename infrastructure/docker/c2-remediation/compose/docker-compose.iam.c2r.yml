@@ -1,0 +1,119 @@
+# EAOP C2-REMEDIATION Candidate Production Compose Blueprint — Project: eaop-iam (3 resident containers)
+# Covers: C2R-03 (/health/ready + start_period), C2R-04 (log rotation), C2R-05 (CPU/Mem/PIDs), C2R-08 (zero-exposure Redis probe)
+# WARNING: Candidate blueprint ONLY. Do NOT apply to live CentOS VM without maintenance-window approval.
+
+name: eaop-iam
+
+x-logging-high: &logging-high
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+x-logging-standard: &logging-standard
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  iam-postgres:
+    image: ${IAM_PG_IMAGE:-postgres:16-bookworm}
+    container_name: eaop-iam-postgres
+    restart: unless-stopped
+    mem_limit: 1024m
+    cpus: 1.5
+    pids_limit: 256
+    stop_grace_period: 30s
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-eaop_iam}
+      POSTGRES_USER: ${POSTGRES_SUPERUSER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?POSTGRES_SUPERUSER_PASSWORD required}
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - eaop_iam_pg_data:/var/lib/postgresql/data
+      - ./infra/init:/docker-entrypoint-initdb.d:ro
+    logging: *logging-standard
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_SUPERUSER:-postgres} -d ${POSTGRES_DB:-eaop_iam}"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    networks:
+      - eaop_iam_net
+
+  iam-redis:
+    image: ${IAM_REDIS_IMAGE:-redis:7-alpine}
+    container_name: eaop-iam-redis
+    restart: unless-stopped
+    mem_limit: 512m
+    cpus: 0.5
+    pids_limit: 128
+    stop_grace_period: 15s
+    command: ["redis-server", "/usr/local/etc/redis/redis.conf"]
+    ports:
+      - "127.0.0.1:6380:6379"
+    volumes:
+      - eaop_iam_redis_data:/data
+      - ./redis-config/redis-iam.c2r.conf:/usr/local/etc/redis/redis.conf:ro
+      - ./redis-config/users.acl:/usr/local/etc/redis/users.acl:ro
+      - ./redis-config/eaop_redis_healthcheck.sh:/usr/local/bin/eaop_redis_healthcheck.sh:ro
+      - ./redis-config/healthcheck.pass:/run/secrets/redis_healthcheck_pass:ro
+    tmpfs:
+      - /run/redis:uid=999,gid=1000,mode=0700
+    logging: *logging-standard
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/eaop_redis_healthcheck.sh"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - eaop_iam_net
+
+  iam-api:
+    image: ${IAM_API_IMAGE:-eaop-iam-iam-api:latest}
+    container_name: eaop-iam-api
+    restart: unless-stopped
+    user: "10001:10001"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 128
+    stop_grace_period: 15s
+    env_file:
+      - .env
+    ports:
+      - "127.0.0.1:8090:8090"
+    logging: *logging-high
+    depends_on:
+      iam-postgres:
+        condition: service_healthy
+      iam-redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import json, urllib.request; r=urllib.request.urlopen('http://127.0.0.1:8090/health/ready', timeout=3); d=json.loads(r.read().decode()); assert r.status==200 and d.get('status')=='ready'\""]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    networks:
+      - eaop_iam_net
+
+networks:
+  eaop_iam_net:
+    external: true
+    name: eaop_iam_net
+
+volumes:
+  eaop_iam_pg_data:
+    external: true
+    name: eaop_iam_pg_data
+  eaop_iam_redis_data:
+    external: true
+    name: eaop_iam_redis_data
