@@ -7,10 +7,46 @@
           <ContractBadge kind="PLANNED" text="集团数据平台 · 规划演进中" />
         </h1>
         <p class="eaop-page-subtitle">
-          对应第二层 <code>data/</code>（integration / governance / quality / metadata / lineage）· 明确区分 ReconcileX 已落地数据源能力与集团级规划能力。
+          对应第二层 <code>data/</code>（integration / governance / quality / metadata / lineage）与 M6 知识/工具资产底座 · 明确区分已上线能力与集团级规划能力。
         </p>
       </div>
     </div>
+
+    <!-- Live M6 Knowledge & Tool Registry Assets Entry -->
+    <GlassCard variant="ai">
+      <div class="reconcilex-bridge">
+        <div>
+          <div class="bridge-title">
+            <StatusPulse
+              :tone="m6Online ? 'live' : 'warning'"
+              :label="m6Online ? 'M6 知识与工具资产在线' : 'M6 资产服务暂未连接'"
+            />
+            <strong>M6 企业知识库、五层记忆与统一工具目录（/rag-api）</strong>
+          </div>
+          <p class="bridge-desc">
+            已交付的 AI 知识资产与工具目录底座（PG16 9 表 <code>FORCE RLS</code> 租户隔离、SHA-256 文档切片、Hybrid RAG 溯源与零信任 MCP/OpenAPI 工具目录）。
+            <template v-if="m6Online">
+              当前租户实时统计：已授权知识库 <strong class="font-mono-code tabular-num">{{ kbCount }}</strong> 个 ·
+              已登记工具 <strong class="font-mono-code tabular-num">{{ toolCount }}</strong> 个。
+            </template>
+            <template v-else>
+              当前未检测到 M6 运行实例，统计数字暂不可用（严禁虚构资产数）。
+            </template>
+          </p>
+        </div>
+        <div class="bridge-actions">
+          <el-button type="primary" plain @click="router.push({ path: '/knowledge', query: { tab: 'kbs' } })">
+            知识库资产
+          </el-button>
+          <el-button plain @click="router.push({ path: '/knowledge', query: { tab: 'memories' } })">
+            五层记忆治理
+          </el-button>
+          <el-button type="primary" @click="router.push({ path: '/knowledge', query: { tab: 'tools' } })">
+            统一工具目录
+          </el-button>
+        </div>
+      </div>
+    </GlassCard>
 
     <GlassCard variant="highlight">
       <div class="reconcilex-bridge">
@@ -53,13 +89,21 @@
 </template>
 
 <script setup lang="ts">
+import { onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import GlassCard from '@/components/GlassCard.vue'
 import ContractBadge from '@/components/ContractBadge.vue'
 import StatusPulse from '@/components/StatusPulse.vue'
 import { EXTERNAL_PORTALS } from '@/api/contracts'
+import { checkRagEngineHealthApi, listKnowledgeBasesApi, listToolsApi } from '@/api/ragMemory'
 import { useAuthStore } from '@/stores/auth'
 
+const router = useRouter()
 const auth = useAuthStore()
+
+const m6Online = ref(false)
+const kbCount = ref<number | string>('—')
+const toolCount = ref<number | string>('—')
 
 const dataDomains = [
   {
@@ -95,6 +139,37 @@ const dataDomains = [
 function openReconcileX(): void {
   window.open(EXTERNAL_PORTALS.reconcilexUrl, '_blank', 'noopener,noreferrer')
 }
+
+async function loadM6Summary(): Promise<void> {
+  try {
+    const h = await checkRagEngineHealthApi()
+    m6Online.value = h.status === 'ready' || h.status === 'ok' || h.status === 'alive'
+  } catch {
+    m6Online.value = false
+    return
+  }
+  if (!m6Online.value) return
+  if (auth.hasPermission('ai:kb:read')) {
+    try {
+      const kbs = await listKnowledgeBasesApi()
+      kbCount.value = kbs.length
+    } catch {
+      kbCount.value = '—'
+    }
+  }
+  if (auth.hasPermission('ai:tool:read')) {
+    try {
+      const tools = await listToolsApi()
+      toolCount.value = tools.length
+    } catch {
+      toolCount.value = '—'
+    }
+  }
+}
+
+onMounted(() => {
+  void loadM6Summary()
+})
 </script>
 
 <style scoped>
@@ -109,6 +184,13 @@ function openReconcileX(): void {
   justify-content: space-between;
   align-items: center;
   gap: 16px;
+  flex-wrap: wrap;
+}
+
+.bridge-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   flex-wrap: wrap;
 }
 

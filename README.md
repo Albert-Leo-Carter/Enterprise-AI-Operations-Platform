@@ -2,7 +2,7 @@
 
 **集团级企业 AI 智能运营平台（Monorepo 单仓库多项目架构）**
 
-> **建设状态透明声明**：EAOP 严格采用**三层产品架构**分阶段演进。当前已完成七大核心交付：① **`apps/eaop-console/`（Phase 3 M2–M5 第一层集团统一运营门户，科技感暗色 Design System + 12 大模块 + Model Gateway 9 项治理面板 + Agent Engine 工作台 + Multi-Agent 编排工作台 `/orchestration`）**；② **`ai/model-gateway/`（Phase 3 M3 第二层集团统一大模型网关，9 大厂商适配器、MultiFernet 密钥保险库、8 种智能路由、Redis 滑动窗口限流、Decimal(18,6) 多币种版本化计费、5 事件 SSE 流式与 PG16 `eaop_ai` FORCE RLS 迁移，本地测试与联调通过，虚拟机部署待磁盘评估授权）**；③ **`ai/agent-engine/`（Phase 3 M4 第二层集团统一单 Agent 运行引擎，LangGraph StateGraph、PG16 持久化检查点、9 态生命周期 FSM、五层工具权限交集与回执幂等、HITL SoD 审批、Redis Lua 租约与单调 fencing token 崩溃恢复，虚拟机部署待授权）**；④ **`ai/orchestration/`（Phase 3 M5 第二层集团统一多 Agent 编排引擎，LangGraph `DAG_PIPELINE`/`SUPERVISOR`/`PLANNER_EXECUTOR` 三模式、强类型脱敏 A2A Envelope、6 表 PG16 `FORCE RLS` + 2 Append-Only 触发器 + `alembic_version_orch`、M4 确定性幂等调度、零提权权限交集与总部只读锁定、两级 HITL SoD、级联取消、Redis Lua 租约崩溃恢复与多币种 Decimal 预算熔断，`feature/multi-agent` 分支已通过单元/PG16/Redis7/Console/浏览器 E2E 验收，待合入与虚拟机部署授权）**；⑤ **`platform/iam/` + `shared/iam_sdk/`（Phase 2/2.5 第二层集团统一身份认证、三级租户、组织树、RBAC/SoD 与人员变更审批中心）**；⑥ **`apps/iam-admin/`（Phase 2.5 集团 IAM 专属治理后台，独立 Nginx 容器运行于 `8091`）**；⑦ **`apps/reconcilex/`（第三层首个正式业务应用 V1.2.1，虚拟机实机运行于 `AUTH_MODE=hybrid` 端口 `8088`）**。其余 AI 平台后端（M6 RAG/Memory/Tool Registry、M7 Observability）、`platform/workflow`、`data/` 及其他规划业务应用（`SupplyChainX`/`IndustrialX`/`FinanceX`/`AssetX`）均按真实状态标注为待建设/规划中（`PLANNED`）。
+> **建设状态透明声明**：EAOP 严格采用**三层产品架构**分阶段演进。当前已完成八大核心交付：① **`apps/eaop-console/`（Phase 3 M2–M6 第一层集团统一运营门户，科技感暗色 Design System + 12 大模块 + Model Gateway 9 项治理面板 + Agent Engine 工作台 + Multi-Agent 编排工作台 `/orchestration` + M6 企业知识库 / Hybrid RAG / 五层记忆 / 统一工具目录工作台 `/knowledge` 与 `/data-assets` 资产入口）**；② **`ai/model-gateway/`（Phase 3 M3 第二层集团统一大模型网关，9 大厂商适配器、MultiFernet 密钥保险库、8 种智能路由、Redis 滑动窗口限流、Decimal(18,6) 多币种版本化计费、5 事件 SSE 流式与 PG16 `eaop_ai` FORCE RLS 迁移，本地测试与联调通过，虚拟机部署待磁盘评估授权）**；③ **`ai/agent-engine/`（Phase 3 M4 第二层集团统一单 Agent 运行引擎，LangGraph StateGraph、PG16 持久化检查点、9 态生命周期 FSM、五层工具权限交集与回执幂等、HITL SoD 审批、Redis Lua 租约与单调 fencing token 崩溃恢复，虚拟机部署待授权）**；④ **`ai/orchestration/`（Phase 3 M5 第二层集团统一多 Agent 编排引擎，LangGraph `DAG_PIPELINE`/`SUPERVISOR`/`PLANNER_EXECUTOR` 三模式、强类型脱敏 A2A Envelope、6 表 PG16 `FORCE RLS` + 2 Append-Only 触发器 + `alembic_version_orch`、M4 确定性幂等调度、零提权权限交集与总部只读锁定、两级 HITL SoD、级联取消、Redis Lua 租约崩溃恢复与多币种 Decimal 预算熔断，已合入 `develop`）**；⑤ **`ai/knowledge-base/` + `ai/rag-engine/` + `ai/memory/` + `ai/tool-registry/`（Phase 3 M6 第二层集团知识库、BM25+向量 RRF+Rerank 混合检索、五层受控记忆与隐私一键擦除、零信任统一工具目录，9 表 PG16 `FORCE RLS` + 3 Append-Only 审计表 + `alembic_version_rag_memory`，已合入 `develop` 且完成 Console M6-UI 对接验收）**；⑥ **`platform/iam/` + `shared/iam_sdk/`（Phase 2/2.5 第二层集团统一身份认证、三级租户、组织树、RBAC/SoD 与人员变更审批中心）**；⑦ **`apps/iam-admin/`（Phase 2.5 集团 IAM 专属治理后台，独立 Nginx 容器运行于 `8091`）**；⑧ **`apps/reconcilex/`（第三层首个正式业务应用 V1.2.1，虚拟机实机运行于 `AUTH_MODE=hybrid` 端口 `8088`）**。其余 AI 平台后端（M7 Observability）、`platform/workflow`、`data/` 及其他规划业务应用（`SupplyChainX`/`IndustrialX`/`FinanceX`/`AssetX`）均按真实状态标注为待建设/规划中（`PLANNED`）。
 
 ---
 
@@ -66,7 +66,7 @@ flowchart TB
 
 | 目录 | 定位 | 当前状态 |
 | :--- | :--- | :--- |
-| [`apps/eaop-console/`](apps/eaop-console/) | **EAOP 集团统一运营门户（Enterprise Intelligence Center · 12 大模块 + 模型网关 9 项治理 + Agent/多 Agent 编排工作台实时集成）** | **已实现（Phase 3 M2–M5 · 本地单测与隔离浏览器 E2E 通过）** |
+| [`apps/eaop-console/`](apps/eaop-console/) | **EAOP 集团统一运营门户（Enterprise Intelligence Center · 12 大模块 + M3 模型网关 + M4/M5 Agent 编排 + M6 知识库/RAG/五层记忆/工具目录实时集成）** | **已实现（Phase 3 M2–M6 · 本地单测与隔离浏览器 E2E 通过）** |
 | [`ai/model-gateway/`](ai/model-gateway/) | **集团统一大模型网关（多厂商适配、MultiFernet 密钥库、8 种路由熔断、Redis 限流、Decimal 多币种核算与 SSE 流式）** | **已实现（Phase 3 M3 · 本地 28/30 测试通过；虚拟机部署待授权）** |
 | [`ai/agent-engine/`](ai/agent-engine/) | **集团统一单 Agent 运行引擎（LangGraph、PG16 检查点、9 态 FSM、工具权限交集与回执幂等、HITL SoD、租约崩溃恢复）** | **已实现（Phase 3 M4 · 本地测试与三服务联调通过；虚拟机部署待授权）** |
 | [`ai/orchestration/`](ai/orchestration/) | **集团统一多 Agent 编排引擎（LangGraph 三模式、强类型脱敏 A2A、PG16 6 表 FORCE RLS + Append-Only、两级 HITL SoD、级联取消与预算熔断）** | **已实现（Phase 3 M5 · `feature/multi-agent` 全栈验证通过；虚拟机部署待授权）** |
@@ -75,7 +75,7 @@ flowchart TB
 | [`platform/iam/`](platform/iam/) & [`shared/iam_sdk/`](shared/iam_sdk/) | **集团统一身份认证、三级租户（集团总部↔子公司）、组织树、RBAC/SoD 与安全审计中心** | **已实现（Phase 2 / 2.5 · 已实机部署）** |
 | `docs/architecture/`、`docs/iam/`、`docs/ai/` & `docs/audit/` | 集团架构文档体系、Phase 2.5/Phase 3 M1–M4 专题设计/实现文档、验收报告与 CI 流水线 | **持续完善** |
 | `platform/workflow/` & `platform/approval/` | 通用工作流引擎与集团跨应用分级审批中心 | **未来规划** |
-| `ai/knowledge-base/`、`rag-engine/`、`memory/` | 企业知识库、RAG 检索与五层受控记忆（M6–M7） | **待建设（规划中）** |
+| [`ai/knowledge-base/`](ai/knowledge-base/)、`ai/rag-engine/`、`ai/memory/`、`ai/tool-registry/` | **企业知识库、BM25+向量 RRF+Rerank 混合检索、五层受控记忆与零信任统一工具目录（M6）** | **已实现（Phase 3 M6 · 后端已合入 `develop`，M6-UI 验收通过）** |
 | `data/` | 数据接入与交换、数据治理、数据质量、数据血缘、元数据管理 | **未来规划** |
 | `infrastructure/` | 集团统一 Docker、Nginx、监控观测、集中日志与运维脚本 | **未来规划** |
 | `shared/` | 跨应用契约（Contracts）、共享 Schema 与公共工具库 | **未来规划** |
@@ -112,7 +112,7 @@ flowchart TB
 ```text
 Enterprise-AI-Operations-Platform/
 ├── apps/
-│   ├── eaop-console/            # 【已实现 · Phase 3 M2】第一层集团统一运营门户（Vue3+TS+ECharts+Tailwind）
+│   ├── eaop-console/            # 【已实现 · Phase 3 M2–M6】第一层集团统一运营门户（Vue3+TS+ECharts+Tailwind）
 │   ├── iam-admin/               # 【已实现 · Phase 2.5】集团 IAM 可视化管理控制台（端口 8091）
 │   └── reconcilex/              # 【已实现 · V1.2.1】第三层首个独立业务应用（AUTH_MODE=hybrid · 端口 8088）
 │       ├── backend/             # FastAPI + Alembic + Celery + DuckDB + LangGraph + 21 个测试套件
@@ -132,7 +132,12 @@ Enterprise-AI-Operations-Platform/
 ├── ai/
 │   ├── model-gateway/           # 【已实现 · Phase 3 M3】集团统一大模型网关（FastAPI + MultiFernet + PG16 FORCE RLS + Redis ACL）
 │   ├── agent-engine/            # 【已实现 · Phase 3 M4】集团统一单 Agent 运行引擎（LangGraph + PG16 Checkpoints + HITL SoD）
-│   └── orchestration/ ...       # 【待建设 · M5–M7】多 Agent 编排/知识库/记忆/RAG/可观测性
+│   ├── orchestration/           # 【已实现 · Phase 3 M5】集团统一多 Agent 编排引擎（LangGraph 三模式 + A2A + 两级 HITL SoD）
+│   ├── knowledge-base/          # 【已实现 · Phase 3 M6】知识库解析、切片与前置 ACL 领域包
+│   ├── rag-engine/              # 【已实现 · Phase 3 M6】M6 统一 FastAPI 运行时（端口 8098 · Hybrid RAG + Memory + Tool Registry）
+│   ├── memory/                  # 【已实现 · Phase 3 M6】五层受控记忆、PII 脱敏与隐私擦除领域包
+│   ├── tool-registry/           # 【已实现 · Phase 3 M6】零信任统一工具目录、SSRF 防护与 Redis Lua 限流领域包
+│   └── observability/           # 【待建设 · M7】AI 平台统一可观测性与成本分析引擎
 ├── data/                        # 【未来规划】数据接入/治理/质量/血缘/元数据
 ├── infrastructure/              # 【未来规划】集团统一 Docker/Nginx/监控/日志/运维脚本
 ├── docs/
