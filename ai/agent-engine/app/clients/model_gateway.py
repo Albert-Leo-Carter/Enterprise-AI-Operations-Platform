@@ -65,31 +65,35 @@ class ModelGatewayClient:
         last_user = next((str(m.get("content") or "") for m in reversed(messages) if m.get("role") == "user"), "")
         saw_tool_obs = any(m.get("role") == "tool" for m in messages)
 
-        # Allow explicit tool invocation trigger in deterministic test prompts: [CALL_TOOL:tool_name:{...}]
-        tool_match = re.search(r"\[CALL_TOOL:([A-Za-z0-9_\-]+):(\{.*?\})\]", last_user)
-        if tool_match and not saw_tool_obs:
-            tname = tool_match.group(1)
-            raw_args = tool_match.group(2)
-            try:
-                parsed_args = json.loads(raw_args)
-            except json.JSONDecodeError:
-                parsed_args = {}
+        # Allow one or multiple explicit tool invocation triggers in deterministic test prompts:
+        # [CALL_TOOL:tool_name:{...}] (T-05 multi-tool support)
+        tool_matches = list(re.finditer(r"\[CALL_TOOL:([A-Za-z0-9_\-]+):(\{.*?\})\]", last_user))
+        if tool_matches and not saw_tool_obs:
+            parsed_calls: list[dict[str, Any]] = []
+            for idx, m in enumerate(tool_matches, start=1):
+                tname = m.group(1)
+                raw_args = m.group(2)
+                try:
+                    parsed_args = json.loads(raw_args)
+                except json.JSONDecodeError:
+                    parsed_args = {}
+                parsed_calls.append(
+                    {
+                        "id": f"call_{tname}_{idx}",
+                        "type": "function",
+                        "function": {"name": tname, "arguments": json.dumps(parsed_args, ensure_ascii=False)},
+                    }
+                )
             return GatewayModelResult(
                 request_id="gwmock-tool-1",
                 model_name=model_name or "mock-gateway-model",
                 provider_type="mock_gateway",
                 content="",
                 finish_reason="tool_calls",
-                tool_calls=[
-                    {
-                        "id": f"call_{tname}_1",
-                        "type": "function",
-                        "function": {"name": tname, "arguments": json.dumps(parsed_args, ensure_ascii=False)},
-                    }
-                ],
+                tool_calls=parsed_calls,
                 input_tokens=max(12, len(last_user) // 4),
-                output_tokens=16,
-                total_tokens=max(12, len(last_user) // 4) + 16,
+                output_tokens=16 * len(parsed_calls),
+                total_tokens=max(12, len(last_user) // 4) + 16 * len(parsed_calls),
                 total_cost=Decimal("0.000120"),
                 currency="USD",
             )
@@ -201,21 +205,23 @@ class ModelGatewayClient:
             and not tool_calls
             and not any(m.get("role") == "tool" for m in messages)
         ):
-            tool_match = re.search(r"\[CALL_TOOL:([A-Za-z0-9_\-]+):(\{.*?\})\]", content)
-            if tool_match:
-                tname = tool_match.group(1)
-                raw_args = tool_match.group(2)
-                try:
-                    parsed_args = json.loads(raw_args)
-                except json.JSONDecodeError:
-                    parsed_args = {}
-                tool_calls = [
-                    {
-                        "id": f"call_{tname}_1",
-                        "type": "function",
-                        "function": {"name": tname, "arguments": json.dumps(parsed_args, ensure_ascii=False)},
-                    }
-                ]
+            tool_matches = list(re.finditer(r"\[CALL_TOOL:([A-Za-z0-9_\-]+):(\{.*?\})\]", content))
+            if tool_matches:
+                tool_calls = []
+                for idx, m in enumerate(tool_matches, start=1):
+                    tname = m.group(1)
+                    raw_args = m.group(2)
+                    try:
+                        parsed_args = json.loads(raw_args)
+                    except json.JSONDecodeError:
+                        parsed_args = {}
+                    tool_calls.append(
+                        {
+                            "id": f"call_{tname}_{idx}",
+                            "type": "function",
+                            "function": {"name": tname, "arguments": json.dumps(parsed_args, ensure_ascii=False)},
+                        }
+                    )
                 finish_reason = "tool_calls"
                 content = ""
 

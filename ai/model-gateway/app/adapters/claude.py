@@ -68,10 +68,15 @@ class ClaudeAdapter(ProviderAdapter):
         text = "".join(str(b.get("text") or "") for b in blocks if b.get("type") == "text")
         tool_calls = [b for b in blocks if b.get("type") == "tool_use"]
         u = data.get("usage") or {}
+        uncached_input = int(u.get("input_tokens", 0) or 0)
+        cache_read = int(u.get("cache_read_input_tokens", 0) or 0)
+        cache_creation = int(u.get("cache_creation_input_tokens", 0) or 0)
+        # Normalize Anthropic input_tokens (which excludes cache hits) into total input tokens
+        # so pricing_service can bill uncached + cached accurately without double deduction.
         usage = TokenUsage(
-            input_tokens=int(u.get("input_tokens", 0) or 0),
+            input_tokens=uncached_input + cache_read + cache_creation,
             output_tokens=int(u.get("output_tokens", 0) or 0),
-            cached_tokens=int(u.get("cache_read_input_tokens", 0) or 0),
+            cached_tokens=cache_read,
         )
         return UnifiedChatResponse(
             request_id=req.request_id,
@@ -96,6 +101,7 @@ class ClaudeAdapter(ProviderAdapter):
         input_tokens = 0
         output_tokens = 0
         cached_tokens = 0
+        saw_upstream_usage = False
         finish_reason = "end_turn"
         total_chars = 0
         try:
@@ -114,8 +120,14 @@ class ClaudeAdapter(ProviderAdapter):
                         etype = evt.get("type")
                         if etype == "message_start":
                             mu = (evt.get("message") or {}).get("usage") or {}
-                            input_tokens = int(mu.get("input_tokens", 0) or 0)
-                            cached_tokens = int(mu.get("cache_read_input_tokens", 0) or 0)
+                            if mu:
+                                uncached_in = int(mu.get("input_tokens", 0) or 0)
+                                cache_read = int(mu.get("cache_read_input_tokens", 0) or 0)
+                                cache_create = int(mu.get("cache_creation_input_tokens", 0) or 0)
+                                input_tokens = uncached_in + cache_read + cache_create
+                                cached_tokens = cache_read
+                                if input_tokens > 0 or cached_tokens > 0:
+                                    saw_upstream_usage = True
                         elif etype == "content_block_delta":
                             delta = evt.get("delta") or {}
                             piece = delta.get("text")
@@ -132,20 +144,23 @@ class ClaudeAdapter(ProviderAdapter):
                             du = evt.get("usage") or {}
                             if du.get("output_tokens") is not None:
                                 output_tokens = int(du["output_tokens"])
+                                if output_tokens > 0:
+                                    saw_upstream_usage = True
         except Exception as exc:
             raise classify_transport_error(exc, provider_type=self.provider_type) from exc
 
-        usage = TokenUsage(input_tokens=input_tokens, output_tokens=output_tokens, cached_tokens=cached_tokens)
-        yield UnifiedStreamEvent(
-            event="usage",
-            data={
-                "request_id": req.request_id,
-                "input_tokens": usage.input_tokens,
-                "output_tokens": usage.output_tokens,
-                "cached_tokens": usage.cached_tokens,
-                "total_tokens": usage.total_tokens,
-            },
-        )
+        if saw_upstream_usage:
+            usage = TokenUsage(input_tokens=input_tokens, output_tokens=output_tokens, cached_tokens=cached_tokens)
+            yield UnifiedStreamEvent(
+                event="usage",
+                data={
+                    "request_id": req.request_id,
+                    "input_tokens": usage.input_tokens,
+                    "output_tokens": usage.output_tokens,
+                    "cached_tokens": usage.cached_tokens,
+                    "total_tokens": usage.total_tokens,
+                },
+            )
         yield UnifiedStreamEvent(
             event="message_complete",
             data={

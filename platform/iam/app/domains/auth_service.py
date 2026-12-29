@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -284,6 +284,7 @@ async def _build_profile_and_issue_tokens(
         tenant_id=tenant.id,
         user_id=user.id,
         token_family_id=family_id,
+        token_version=int(user.token_version),
         token_hash=refresh_hash,
         parent_token_hash=parent_token_hash,
         status="ACTIVE",
@@ -525,40 +526,55 @@ async def refresh_access_token(
 
     await apply_async_rls_context(session, tenant.id, allow_switch=True)
     tok_hash = hash_refresh_token(payload.refresh_token)
-    sess = await session.scalar(
-        select(IAMRefreshSession).where(
+    is_pg = (session.get_bind().dialect.name == "postgresql") if session.get_bind() is not None else False
+    sess_stmt = (
+        select(IAMRefreshSession)
+        .where(
             IAMRefreshSession.tenant_id == tenant.id,
             IAMRefreshSession.token_hash == tok_hash,
         )
+        .execution_options(populate_existing=True)
     )
+    if is_pg:
+        sess_stmt = sess_stmt.with_for_update()
+    sess = await session.scalar(sess_stmt)
     if not sess:
         raise UnauthorizedError("Invalid or unknown refresh token", code="TOKEN_REVOKED_401")
 
     now = datetime.now(timezone.utc)
 
-    # REUSE DETECTION: If a ROTATED token is replayed, revoke the ENTIRE token family immediately!
-    if sess.status == "ROTATED":
-        family_rows = (
-            await session.execute(
-                select(IAMRefreshSession).where(
-                    IAMRefreshSession.tenant_id == tenant.id,
-                    IAMRefreshSession.token_family_id == sess.token_family_id,
-                )
+    async def _revoke_token_family(
+        *,
+        reason: str,
+        event_type: str,
+        failure_reason: str,
+        audit_action: str,
+    ) -> None:
+        fam_stmt = (
+            select(IAMRefreshSession)
+            .where(
+                IAMRefreshSession.tenant_id == tenant.id,
+                IAMRefreshSession.token_family_id == sess.token_family_id,
             )
-        ).scalars().all()
+            .execution_options(populate_existing=True)
+        )
+        if is_pg:
+            fam_stmt = fam_stmt.with_for_update()
+        family_rows = (await session.execute(fam_stmt)).scalars().all()
+        revoked_sids: list[UUID] = []
         for row in family_rows:
             row.status = "REVOKED"
             row.revoked_at = now
-            row.revoke_reason = "REFRESH_TOKEN_REUSE_DETECTED"
-            revoke_session_id(row.id)
+            row.revoke_reason = reason
+            revoked_sids.append(row.id)
 
         await record_login_log(
             session,
             tenant_id=tenant.id,
             user_id=sess.user_id,
             login_identifier=str(sess.user_id),
-            event_type="TOKEN_REUSE_ALERT",
-            failure_reason="rotated_refresh_token_replayed",
+            event_type=event_type,
+            failure_reason=failure_reason,
             session_id=sess.id,
             client_ip=client_ip,
             user_agent=user_agent,
@@ -568,15 +584,26 @@ async def refresh_access_token(
             session,
             tenant_id=tenant.id,
             actor_type="SYSTEM",
-            actor_id="iam:reuse-detector",
-            action="REFRESH_TOKEN_REUSE_DETECTED",
+            actor_id="iam:session-guard",
+            action=audit_action,
             resource_type="refresh_session",
             resource_id=sess.token_family_id,
-            after_state={"revoked_family_sessions": len(family_rows), "user_id": str(sess.user_id)},
+            after_state={"revoked_family_sessions": len(family_rows), "user_id": str(sess.user_id), "reason": reason},
             trace_id=trace_id,
             client_ip=client_ip,
         )
         await session.commit()
+        for rsid in revoked_sids:
+            revoke_session_id(rsid)
+
+    # REUSE DETECTION: If a ROTATED token is replayed, revoke the ENTIRE token family immediately!
+    if sess.status == "ROTATED":
+        await _revoke_token_family(
+            reason="REFRESH_TOKEN_REUSE_DETECTED",
+            event_type="TOKEN_REUSE_ALERT",
+            failure_reason="rotated_refresh_token_replayed",
+            audit_action="REFRESH_TOKEN_REUSE_DETECTED",
+        )
         raise UnauthorizedError("Refresh token reuse detected; session family revoked", code="TOKEN_REVOKED_401")
 
     if sess.status != "ACTIVE":
@@ -596,7 +623,28 @@ async def refresh_access_token(
         select(IAMUser).where(IAMUser.id == sess.user_id, IAMUser.status == "ACTIVE")
     )
     if not user:
+        await _revoke_token_family(
+            reason="USER_INACTIVE",
+            event_type="SESSION_REVOKED",
+            failure_reason="user_account_inactive",
+            audit_action="REFRESH_SESSION_USER_INACTIVE",
+        )
         raise UnauthorizedError("User account is inactive", code="TOKEN_REVOKED_401")
+
+    # IAM-01: Cross-tenant global revocation enforcement via token_version binding!
+    # Even if logout-all / password-change / reset happened in ANOTHER tenant (isolated by PG16 RLS),
+    # user.token_version was incremented globally -> reject and revoke entire family immediately.
+    if int(sess.token_version) != int(user.token_version):
+        await _revoke_token_family(
+            reason="TOKEN_VERSION_SUPERSEDED",
+            event_type="SESSION_REVOKED",
+            failure_reason="refresh_token_version_superseded",
+            audit_action="REFRESH_TOKEN_VERSION_MISMATCH_REVOKED",
+        )
+        raise UnauthorizedError(
+            "Refresh session superseded by global logout or password change",
+            code="TOKEN_REVOKED_401",
+        )
 
     membership = await session.scalar(
         select(IAMTenantMembership).where(
@@ -617,10 +665,26 @@ async def refresh_access_token(
         else:
             raise UnauthorizedError("Tenant membership is no longer active", code="TOKEN_REVOKED_401")
 
-    # Mark old session ROTATED and revoke old sid
-    sess.status = "ROTATED"
-    sess.revoked_at = now
-    revoke_session_id(sess.id)
+    # IAM-04: Atomic conditional transition ACTIVE -> ROTATED (paired with PG FOR UPDATE lock above)
+    # guarantees at most ONE concurrent refresh request can ever win one-time rotation.
+    rotated_res = await session.execute(
+        update(IAMRefreshSession)
+        .where(
+            IAMRefreshSession.id == sess.id,
+            IAMRefreshSession.tenant_id == tenant.id,
+            IAMRefreshSession.status == "ACTIVE",
+            IAMRefreshSession.token_version == int(user.token_version),
+        )
+        .values(status="ROTATED", revoked_at=now)
+    )
+    if (rotated_res.rowcount or 0) != 1:
+        await _revoke_token_family(
+            reason="REFRESH_TOKEN_CONCURRENT_REPLAY",
+            event_type="TOKEN_REUSE_ALERT",
+            failure_reason="concurrent_refresh_token_replay",
+            audit_action="REFRESH_TOKEN_REUSE_DETECTED",
+        )
+        raise UnauthorizedError("Refresh token reuse detected; session family revoked", code="TOKEN_REVOKED_401")
 
     token_pair = await _build_profile_and_issue_tokens(
         session,
@@ -646,6 +710,7 @@ async def refresh_access_token(
         trace_id=trace_id,
     )
     await session.commit()
+    revoke_session_id(sess.id)
     return token_pair
 
 
@@ -1018,12 +1083,75 @@ async def list_tenant_users(
     return PaginatedData(items=items, total=total, page=page, page_size=page_size)
 
 
+_DATA_SCOPE_RANK: dict[str, int] = {
+    "SELF_ONLY": 1,
+    "ORG_ONLY": 2,
+    "ORG_AND_CHILDREN": 3,
+    "ALL_TENANT": 4,
+}
+_ADMIN_ROLE_TIER: dict[str, int] = {
+    "TENANT_ADMIN": 2,
+    "GROUP_ADMIN": 3,
+    "PLATFORM_SUPER_ADMIN": 4,
+}
+_PRIVILEGED_ADMIN_ROLES = frozenset(_ADMIN_ROLE_TIER.keys())
+
+
+def _normalize_utc(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _serialize_role_bindings_for_audit(
+    bindings: list[UserRoleBindingSummary] | list[tuple[IAMRole, UUID | None, str, datetime | None]],
+) -> list[dict[str, str | None]]:
+    items: list[dict[str, str | None]] = []
+    for entry in bindings:
+        if isinstance(entry, UserRoleBindingSummary):
+            items.append(
+                {
+                    "role_code": entry.role_code,
+                    "org_unit_id": str(entry.org_unit_id) if entry.org_unit_id else None,
+                    "data_scope": entry.data_scope,
+                    "expires_at": entry.expires_at.isoformat() if entry.expires_at else None,
+                }
+            )
+        else:
+            role, org_uid, data_scope, exp_at = entry
+            items.append(
+                {
+                    "role_code": role.code,
+                    "org_unit_id": str(org_uid) if org_uid else None,
+                    "data_scope": data_scope,
+                    "expires_at": exp_at.isoformat() if exp_at else None,
+                }
+            )
+    items.sort(key=lambda x: (x["role_code"] or "", x["org_unit_id"] or "*", x["data_scope"] or ""))
+    return items
+
+
+def _actor_admin_tier(ctx: IdentityContext) -> int:
+    if ctx.is_platform_admin or "PLATFORM_SUPER_ADMIN" in ctx.roles:
+        return 4
+    if "GROUP_ADMIN" in ctx.roles:
+        return 3
+    if "TENANT_ADMIN" in ctx.roles:
+        return 2
+    return 0
+
+
 async def _validate_and_prepare_role_bindings(
     session: AsyncSession,
     *,
     tenant_id: UUID,
     tenant_type: str,
     role_bindings: list,
+    actor_ctx: IdentityContext | None = None,
+    target_user_id: UUID | None = None,
+    existing_bindings: list[UserRoleBindingSummary] | None = None,
 ) -> list[tuple[IAMRole, UUID | None, str, datetime | None]]:
     codes = sorted(set(rb.role_code.strip().upper() for rb in role_bindings))
     roles = (
@@ -1057,16 +1185,108 @@ async def _validate_and_prepare_role_bindings(
             )
         )
     ).scalars().all()
+    candidate_perm_set = set(perm_rows)
+
+    # IAM-02: Operator privilege ceiling & anti-self-escalation enforcement
+    if actor_ctx is not None and not actor_ctx.is_platform_admin:
+        actor_tier = _actor_admin_tier(actor_ctx)
+        # 1. Privileged administrative roles require equal-or-higher admin tier
+        for r in roles:
+            req_tier = _ADMIN_ROLE_TIER.get(r.code, 0)
+            if req_tier > actor_tier:
+                raise ForbiddenError(
+                    f"Operator lacks authority to assign privileged role '{r.code}' (privilege escalation blocked)"
+                )
+
+        # 2. Non-admin delegated `iam:user:manage` operators cannot grant ANY permission they do not hold
+        if actor_tier == 0:
+            excess_perms = sorted(candidate_perm_set - actor_ctx.permissions)
+            if excess_perms:
+                raise ForbiddenError(
+                    f"Cannot assign roles with permissions exceeding your own authority: {', '.join(excess_perms)}"
+                )
+
+        # 3. Anti-self-escalation: non-platform actor editing own roles cannot add roles, widen data_scope,
+        #    clear org_unit_id restrictions, or extend/remove temporary expires_at!
+        if target_user_id is not None and target_user_id == actor_ctx.user_id and existing_bindings is not None:
+            existing_by_role: dict[str, list[UserRoleBindingSummary]] = {}
+            for eb in existing_bindings:
+                existing_by_role.setdefault(eb.role_code.upper(), []).append(eb)
+            for rb in role_bindings:
+                rc = rb.role_code.strip().upper()
+                prev_list = existing_by_role.get(rc)
+                if not prev_list:
+                    raise ForbiddenError(f"Self-escalation blocked: cannot grant yourself new role '{rc}'")
+                req_rank = _DATA_SCOPE_RANK.get(rb.data_scope, 4)
+                req_exp = _normalize_utc(rb.expires_at)
+                # Candidate binding must be subsumed by at least one existing binding of the same role
+                subsumed = False
+                for prev in prev_list:
+                    prev_rank = _DATA_SCOPE_RANK.get(prev.data_scope, 4)
+                    prev_exp = _normalize_utc(prev.expires_at)
+                    scope_ok = req_rank <= prev_rank
+                    org_ok = (prev.org_unit_id is None) or (rb.org_unit_id == prev.org_unit_id)
+                    exp_ok = (prev_exp is None) or (req_exp is not None and req_exp <= prev_exp)
+                    if scope_ok and org_ok and exp_ok:
+                        subsumed = True
+                        break
+                if not subsumed:
+                    raise ForbiddenError(
+                        f"Self-escalation blocked: cannot widen data_scope, clear org_unit_id, "
+                        f"or extend expires_at on own role '{rc}'"
+                    )
+
+        # 4. Delegated non-admin operator scope ceiling: cannot assign broader data_scope than their own
+        #    `iam:user:manage` binding (prevents department-scoped or temporary manager from granting ALL_TENANT/permanent)
+        if actor_tier == 0:
+            _, _, actor_role_scopes, _ = await load_live_user_authz(
+                session, tenant_id=tenant_id, user_id=actor_ctx.user_id, app_code=None, use_cache=False
+            )
+            mgr_scopes = [
+                rs for rs in actor_role_scopes if "iam:user:manage" in (rs.get("permissions") or ())
+            ]
+            if mgr_scopes:
+                max_mgr_rank = max(_DATA_SCOPE_RANK.get(rs.get("data_scope", "SELF_ONLY"), 1) for rs in mgr_scopes)
+                mgr_has_permanent = any(rs.get("expires_at") is None for rs in mgr_scopes)
+                mgr_max_exp = (
+                    None
+                    if mgr_has_permanent
+                    else max(
+                        _normalize_utc(datetime.fromisoformat(rs["expires_at"]))
+                        for rs in mgr_scopes
+                        if rs.get("expires_at")
+                    )
+                )
+                for rb in role_bindings:
+                    if _DATA_SCOPE_RANK.get(rb.data_scope, 4) > max_mgr_rank:
+                        raise ForbiddenError(
+                            f"Delegated operator cannot grant data_scope '{rb.data_scope}' "
+                            "exceeding their own iam:user:manage data scope"
+                        )
+                    if mgr_max_exp is not None:
+                        req_exp = _normalize_utc(rb.expires_at)
+                        if req_exp is None or req_exp > mgr_max_exp:
+                            raise ForbiddenError(
+                                "Temporary delegated operator cannot grant permanent or longer-lived role bindings"
+                            )
+
     await enforce_static_sod(
         session,
         tenant_id=tenant_id,
         candidate_role_codes=set(codes),
-        candidate_perm_codes=set(perm_rows),
+        candidate_perm_codes=candidate_perm_set,
     )
 
     prepared: list[tuple[IAMRole, UUID | None, str, datetime | None]] = []
+    seen_binding_keys: set[tuple[UUID, str]] = set()
     for rb in role_bindings:
         role = role_map[rb.role_code.strip().upper()]
+        scope_key = str(rb.org_unit_id) if rb.org_unit_id else "*"
+        if (role.id, scope_key) in seen_binding_keys:
+            raise ValidationError(
+                f"Duplicate role binding for '{role.code}' on org_unit '{scope_key}' in request payload"
+            )
+        seen_binding_keys.add((role.id, scope_key))
         if rb.org_unit_id is not None:
             org = await session.scalar(
                 select(IAMOrgUnit).where(
@@ -1118,7 +1338,11 @@ async def create_tenant_user(
     validate_password_strength(payload.password, tenant.security_policy)
 
     prepared_roles = await _validate_and_prepare_role_bindings(
-        session, tenant_id=tenant.id, tenant_type=tenant.tenant_type, role_bindings=payload.role_bindings
+        session,
+        tenant_id=tenant.id,
+        tenant_type=tenant.tenant_type,
+        role_bindings=payload.role_bindings,
+        actor_ctx=ctx,
     )
 
     if payload.orgs:
@@ -1196,6 +1420,7 @@ async def create_tenant_user(
         after_state={
             "email": user.email,
             "roles": sorted(set(rb.role_code.upper() for rb in payload.role_bindings)),
+            "role_bindings": _serialize_role_bindings_for_audit(prepared_roles),
         },
     )
     await session.commit()
@@ -1376,11 +1601,15 @@ async def replace_user_roles(
         raise NotFoundError("User not found in current tenant")
     user, membership = row
 
+    before_bindings = await _load_user_role_bindings(session, ctx.tenant_id, user.id)
     prepared = await _validate_and_prepare_role_bindings(
         session,
         tenant_id=ctx.tenant_id,
         tenant_type=ctx.tenant_type,
         role_bindings=payload.role_bindings,
+        actor_ctx=ctx,
+        target_user_id=target_user_id,
+        existing_bindings=before_bindings,
     )
     new_codes = sorted(set(r.code for r, _, _, _ in prepared))
     if target_user_id == ctx.user_id:
@@ -1388,7 +1617,7 @@ async def replace_user_roles(
         if (set(ctx.roles) & admin_roles) and not (set(new_codes) & admin_roles):
             raise ConflictError("Cannot revoke your own administrative role")
 
-    before_roles = [b.role_code for b in await _load_user_role_bindings(session, ctx.tenant_id, user.id)]
+    before_roles = [b.role_code for b in before_bindings]
     await session.execute(
         delete(IAMUserRole).where(IAMUserRole.tenant_id == ctx.tenant_id, IAMUserRole.user_id == user.id)
     )
@@ -1420,8 +1649,14 @@ async def replace_user_roles(
         action="USER_ROLES_UPDATED",
         resource_type="user",
         resource_id=user.id,
-        before_state={"roles": sorted(set(before_roles))},
-        after_state={"roles": new_codes},
+        before_state={
+            "roles": sorted(set(before_roles)),
+            "role_bindings": _serialize_role_bindings_for_audit(before_bindings),
+        },
+        after_state={
+            "roles": new_codes,
+            "role_bindings": _serialize_role_bindings_for_audit(prepared),
+        },
     )
     await session.commit()
     return await _build_user_summary(session, tenant_id=ctx.tenant_id, user=user, membership=membership)
@@ -1529,9 +1764,10 @@ async def admin_revoke_user_sessions(
         s.revoke_reason = "ADMIN_FORCED_LOGOUT"
         revoke_session_id(s.id)
 
+    bumped_ver: int | None = None
     if ctx.is_platform_admin or user.home_tenant_id == ctx.tenant_id:
         user.token_version += 1
-        publish_user_token_version(user.id, user.token_version)
+        bumped_ver = user.token_version
 
     await record_audit_log(
         session,
@@ -1539,7 +1775,9 @@ async def admin_revoke_user_sessions(
         action="USER_SESSIONS_REVOKED_BY_ADMIN",
         resource_type="user",
         resource_id=user.id,
-        after_state={"revoked_sessions": len(sessions)},
+        after_state={"revoked_sessions": len(sessions), "token_version": bumped_ver},
     )
     await session.commit()
+    if bumped_ver is not None:
+        publish_user_token_version(user.id, bumped_ver)
     return {"revoked_sessions": len(sessions)}

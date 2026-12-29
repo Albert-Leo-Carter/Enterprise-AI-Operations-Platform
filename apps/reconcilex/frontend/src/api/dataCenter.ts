@@ -1,4 +1,8 @@
-import { apiClient, createIdempotencyKey } from './client'
+import {
+  apiClient,
+  clearScopedIdempotencyKey,
+  getOrCreateScopedIdempotencyKey,
+} from './client'
 import type {
   AnalyticsOverview,
   ApiResponse,
@@ -119,6 +123,7 @@ export async function uploadImportBatchApi(payload: {
   business_date_end: string
   import_mode: 'NORMAL' | 'FORCE_REIMPORT'
   file: File
+  idempotencyKey?: string
 }): Promise<ImportBatch> {
   const form = new FormData()
   form.append('data_source_id', payload.data_source_id)
@@ -128,9 +133,12 @@ export async function uploadImportBatchApi(payload: {
   form.append('import_mode', payload.import_mode)
   form.append('file', payload.file)
 
+  const scopeKey = `import:${payload.data_source_id}:${payload.mapping_template_id}:${payload.business_date_start}:${payload.business_date_end}:${payload.import_mode}:${payload.file.name}:${payload.file.size}:${payload.file.lastModified}`
+  const idemKey = payload.idempotencyKey || getOrCreateScopedIdempotencyKey(scopeKey)
   const { data } = await apiClient.post<ApiResponse<ImportBatch>>('/imports/upload', form, {
-    headers: { 'Idempotency-Key': createIdempotencyKey() },
+    headers: { 'Idempotency-Key': idemKey },
   })
+  clearScopedIdempotencyKey(scopeKey)
   return data.data
 }
 

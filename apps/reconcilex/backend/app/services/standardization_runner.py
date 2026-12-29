@@ -18,12 +18,14 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.decimal_utils import format_money
+from app.core.security import acquire_distributed_lock_lease
 from app.core.tenant import apply_sync_rls_context
 from app.core.uuid_utils import generate_uuid7
 from app.db.bulk import bulk_insert_rows
 from app.engines.standardizer.pipeline import standardize_file
 from app.models.governance import AuditLog, TaskCheckpoint
 from app.models.ingestion import DataSource, ImportBatch, ImportRowError, StandardizedTransaction
+from app.services.task_heartbeat import TaskLeaseHeartbeat, TaskOwnershipLostError
 
 _STD_TX_COLUMNS: tuple[str, ...] = (
     "id",
@@ -79,6 +81,35 @@ def run_batch_standardization_sync(
     batch_id: UUID,
     task_id: str,
     actor_id: str = "standardizer",
+    lease_ttl_seconds: int = 180,
+    heartbeat_interval_seconds: float = 15.0,
+) -> dict:
+    lock_key = f"import:{tenant_id}:{batch_id}"
+    with acquire_distributed_lock_lease(lock_key, ttl_seconds=lease_ttl_seconds) as lease:
+        if not lease:
+            return {"batch_id": str(batch_id), "skipped": True, "reason": "lock_held"}
+        return _run_batch_standardization_locked(
+            session,
+            tenant_id=tenant_id,
+            batch_id=batch_id,
+            task_id=task_id,
+            actor_id=actor_id,
+            lock_lease=lease,
+            lease_ttl_seconds=lease_ttl_seconds,
+            heartbeat_interval_seconds=heartbeat_interval_seconds,
+        )
+
+
+def _run_batch_standardization_locked(
+    session: Session,
+    *,
+    tenant_id: UUID,
+    batch_id: UUID,
+    task_id: str,
+    actor_id: str,
+    lock_lease,
+    lease_ttl_seconds: int,
+    heartbeat_interval_seconds: float,
 ) -> dict:
     apply_sync_rls_context(session, tenant_id)
     batch = session.scalar(
@@ -118,6 +149,7 @@ def run_batch_standardization_sync(
         session.rollback()
         return {"batch_id": str(batch_id), "skipped": True, "reason": "invalid_initial_status"}
 
+    start_ts = datetime.now(timezone.utc)
     checkpoint = TaskCheckpoint(
         tenant_id=tenant_id,
         task_type="IMPORT",
@@ -126,9 +158,29 @@ def run_batch_standardization_sync(
         stage="STANDARDIZING",
         stage_status="RUNNING",
         progress_pct=15,
+        last_heartbeat_at=start_ts,
+        checkpoint_payload={
+            "owner_token": lock_lease.token,
+            "lock_key": lock_lease.lock_key,
+            "fencing_token": lock_lease.fencing_token,
+            "lease_ttl_seconds": lease_ttl_seconds,
+            "heartbeat_count": 0,
+        },
     )
     session.add(checkpoint)
     session.commit()
+
+    hb = TaskLeaseHeartbeat(
+        tenant_id=tenant_id,
+        checkpoint_id=checkpoint.id,
+        task_id=task_id,
+        lock_lease=lock_lease,
+        lease_ttl_seconds=lease_ttl_seconds,
+        heartbeat_interval_seconds=heartbeat_interval_seconds,
+        initial_stage="STANDARDIZING",
+        initial_progress_pct=15,
+    )
+    hb.start_background(session=session)
 
     settings = get_settings()
     try:
@@ -141,6 +193,8 @@ def run_batch_standardization_sync(
         if not batch or batch.status != "PARSING":
             session.rollback()
             return {"batch_id": str(batch_id), "skipped": True, "reason": "superseded_before_parse"}
+
+        hb.beat(stage="LOADING_HISTORY", progress_pct=25, session=session, force=True)
 
         hist_stmt = (
             select(
@@ -160,14 +214,28 @@ def run_batch_standardization_sync(
 
         existing_hashes: set[str] = set()
         existing_active_keys: set[tuple[str, str]] = set()
+        hist_seen = 0
         for dh, bk, tt in session.execute(hist_stmt):
             existing_hashes.add(dh)
             existing_active_keys.add((bk, tt))
+            hist_seen += 1
+            if hist_seen % 25_000 == 0:
+                hb.beat(stage="LOADING_HISTORY", progress_pct=30, session=session)
 
         snap = batch.mapping_snapshot
         file_bytes = Path(batch.file_storage_path).read_bytes()
         parquet_path = Path(batch.file_storage_path).parent / "standardized.parquet"
 
+        def _on_std_progress(done: int, total: int) -> None:
+            pct = 35 + int(min(done / max(total, 1), 1.0) * 40)
+            hb.beat(
+                stage="STANDARDIZING",
+                progress_pct=pct,
+                extra_payload={"processed_rows": done, "total_rows": total},
+                session=session,
+            )
+
+        hb.beat(stage="STANDARDIZING", progress_pct=35, session=session, force=True)
         std_res = standardize_file(
             file_bytes,
             data_source_id=data_source_id,
@@ -183,9 +251,12 @@ def run_batch_standardization_sync(
             existing_active_keys=existing_active_keys,
             max_import_rows=settings.MAX_IMPORT_ROWS,
             parquet_output_path=parquet_path,
+            on_progress=_on_std_progress,
         )
         # Release input byte buffer and dedup sets before bulk DB persistence
         del file_bytes, existing_hashes, existing_active_keys
+
+        hb.beat(stage="PERSISTING", progress_pct=80, session=session, force=True)
 
         error_summary = (
             {
@@ -198,6 +269,9 @@ def run_batch_standardization_sync(
             if (std_res.errors or std_res.conflict_rows)
             else None
         )
+
+        # Verify ownership & fencing BEFORE committing any bulk writes or terminal COMPLETED status
+        cp = hb.verify_ownership_or_raise(session)
 
         # CAS transition: PARSING -> COMPLETED (prevents stale worker from overwriting SUPERSEDED)
         cas_done = session.execute(
@@ -281,20 +355,17 @@ def run_batch_standardization_sync(
             )
             std_res.errors.clear()
 
-        cp = session.scalar(
-            select(TaskCheckpoint).where(
-                TaskCheckpoint.id == checkpoint.id, TaskCheckpoint.tenant_id == tenant_id
-            )
-        )
-        if cp is not None:
-            cp.stage = "COMPLETED"
-            cp.stage_status = "COMPLETED"
-            cp.progress_pct = 100
-            cp.checkpoint_payload = {
+        cp.stage = "COMPLETED"
+        cp.stage_status = "COMPLETED"
+        cp.progress_pct = 100
+        cp.last_heartbeat_at = now_ts
+        cp.checkpoint_payload = hb.build_payload(
+            {
                 "parquet_path": std_res.parquet_path,
                 "valid_rows": std_res.valid_rows,
                 "total_amount": format_money(std_res.total_amount),
             }
+        )
 
         session.add(
             AuditLog(
@@ -332,27 +403,33 @@ def run_batch_standardization_sync(
             "status": "COMPLETED",
             "valid_rows": std_res.valid_rows,
         }
+    except TaskOwnershipLostError:
+        session.rollback()
+        return {"batch_id": str(batch_id), "skipped": True, "reason": "ownership_lost"}
     except Exception as exc:
         session.rollback()
         apply_sync_rls_context(session, tenant_id)
-        session.execute(
-            update(ImportBatch)
-            .where(
-                ImportBatch.id == batch_id,
-                ImportBatch.tenant_id == tenant_id,
-                ImportBatch.status == "PARSING",
-            )
-            .values(status="FAILED", error_summary={"fatal_error": str(exc)})
-        )
         cp = session.scalar(
             select(TaskCheckpoint).where(
+                TaskCheckpoint.id == checkpoint.id,
                 TaskCheckpoint.tenant_id == tenant_id,
-                TaskCheckpoint.business_id == batch_id,
                 TaskCheckpoint.celery_task_id == task_id,
+                TaskCheckpoint.stage_status == "RUNNING",
             )
         )
         if cp is not None:
+            session.execute(
+                update(ImportBatch)
+                .where(
+                    ImportBatch.id == batch_id,
+                    ImportBatch.tenant_id == tenant_id,
+                    ImportBatch.status == "PARSING",
+                )
+                .values(status="FAILED", error_summary={"fatal_error": str(exc)})
+            )
             cp.stage_status = "FAILED"
             cp.error_message = str(exc)
-        session.commit()
+            session.commit()
         raise
+    finally:
+        hb.stop_background()

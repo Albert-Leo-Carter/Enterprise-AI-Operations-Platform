@@ -1,4 +1,8 @@
-import { apiClient, createIdempotencyKey } from './client'
+import {
+  apiClient,
+  clearScopedIdempotencyKey,
+  getOrCreateScopedIdempotencyKey,
+} from './client'
 import type {
   ApiResponse,
   ConnectorRun,
@@ -61,13 +65,18 @@ export async function triggerConnectorApi(
     business_date_start?: string
     business_date_end?: string
     resume_from_run_id?: string
+    idempotencyKey?: string
   }
 ): Promise<ConnectorRun> {
+  const { idempotencyKey, ...body } = payload ?? {}
+  const scopeKey = `connector_trigger:${connectorId}:${body.business_date_start ?? ''}:${body.business_date_end ?? ''}:${body.resume_from_run_id ?? ''}`
+  const idemKey = idempotencyKey || getOrCreateScopedIdempotencyKey(scopeKey)
   const { data } = await apiClient.post<ApiResponse<ConnectorRun>>(
     `/connectors/${connectorId}/trigger`,
-    payload ?? {},
-    { headers: { 'Idempotency-Key': createIdempotencyKey() } }
+    body,
+    { headers: { 'Idempotency-Key': idemKey } }
   )
+  clearScopedIdempotencyKey(scopeKey)
   return data.data
 }
 

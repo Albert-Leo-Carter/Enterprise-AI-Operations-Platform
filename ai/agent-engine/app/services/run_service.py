@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import os
 import socket
 import time
@@ -11,7 +12,8 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import desc, func, select
+from sqlalchemy import desc, func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.clients.model_gateway import ModelGatewayClient, get_model_gateway_client
@@ -108,7 +110,12 @@ async def create_run(
         trace_id=identity.trace_id,
         idempotency_key=clean_idem,
         status=AgentRunStatus.DRAFT,
-        input_payload=redact_sensitive_structure({"prompt": prompt, "data": input_data or {}}),
+        input_payload={
+            **redact_sensitive_structure({"prompt": prompt, "data": input_data or {}}),
+            "_initiator_permissions": sorted(identity.permissions),
+            "_initiator_roles": list(identity.roles),
+            "_initiator_is_hq_supervisory": bool(identity.is_hq_supervisory),
+        },
         max_steps=eff_max_steps,
         timeout_seconds=eff_timeout,
     )
@@ -118,7 +125,22 @@ async def create_run(
         transition_run_status(run, AgentRunStatus.QUEUED)
 
     session.add(run)
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError:
+        # M4-05: Concurrent duplicate idempotency_key -> rollback and return existing Run cleanly
+        await session.rollback()
+        if clean_idem:
+            await apply_async_agent_rls_context(session, identity.tenant_id)
+            existing = await session.scalar(
+                select(AgentRun).where(
+                    AgentRun.tenant_id == identity.tenant_id,
+                    AgentRun.idempotency_key == clean_idem,
+                )
+            )
+            if existing:
+                return existing, True
+        raise
     await session.refresh(run)
 
     sf = session_factory or get_session_factory()
@@ -182,6 +204,7 @@ async def execute_run(
         run_id=run.id,
         worker_id=worker_id,
         ttl_seconds=min(settings.DEFAULT_LEASE_TTL_SECONDS, max(10, run.timeout_seconds)),
+        min_fencing_token=int(run.fencing_token or 0),
     )
 
     t0 = time.perf_counter()
@@ -228,7 +251,9 @@ async def execute_run(
                 tool_results=[],
                 approved_approval_id=approved_approval_id,
                 approved_tool_name=None,
+                approved_tool_call_map={},
                 waiting_approval_id=None,
+                waiting_approval_ids=[],
                 final_answer="",
                 status=AgentRunStatus.RUNNING,
                 error_code=None,
@@ -238,6 +263,9 @@ async def execute_run(
                 tokens_used=run.total_tokens,
                 cost_decimal=f"{run.total_cost:.6f}",
                 currency=run.currency,
+                costs_by_currency=(
+                    {run.currency.upper(): f"{run.total_cost:.6f}"} if run.total_cost > 0 else {}
+                ),
                 context_summary="",
             )
 
@@ -247,7 +275,9 @@ async def execute_run(
             approved_approval_id=approved_approval_id,
         )
 
-        # Reload run to verify our fencing_token was NOT superseded while executing!
+        # M4-05: Reload & validate FSM, then commit terminal/waiting state via atomic conditional SQL UPDATE
+        # `WHERE id = :id AND tenant_id = :tid AND fencing_token = :expected` so stale workers can NEVER overwrite!
+        await apply_async_agent_rls_context(session, identity.tenant_id)
         await session.refresh(run)
         target_status = str(out_state.get("status") or AgentRunStatus.SUCCEEDED)
         transition_run_status(
@@ -257,28 +287,68 @@ async def execute_run(
             error_code=out_state.get("error_code"),
             error_message=out_state.get("error_message"),
         )
-        run.current_node = str(out_state.get("current_node") or "")
-        if latest_chk_id:
-            run.current_checkpoint_id = latest_chk_id
-        run.step_count = int(out_state.get("step_count", run.step_count))
-        run.total_input_tokens = int(out_state.get("input_tokens", run.total_input_tokens))
-        run.total_output_tokens = int(out_state.get("output_tokens", run.total_output_tokens))
-        run.total_tokens = int(out_state.get("tokens_used", run.total_tokens))
-        run.total_cost = Decimal(str(out_state.get("cost_decimal", run.total_cost)))
-        run.currency = str(out_state.get("currency", run.currency or "USD")).upper()
-        run.lease_expires_at = None
-        run.output_payload = redact_sensitive_structure(
+        costs_by_curr = dict(out_state.get("costs_by_currency") or {})
+        out_payload = redact_sensitive_structure(
             {
                 "answer": out_state.get("final_answer") or "",
                 "tool_results": out_state.get("tool_results") or [],
                 "waiting_approval_id": out_state.get("waiting_approval_id"),
+                "waiting_approval_ids": out_state.get("waiting_approval_ids") or [],
+                "costs_by_currency": costs_by_curr,
             }
         )
-        # Update approval row with latest checkpoint ID if paused for HITL
-        if target_status == AgentRunStatus.WAITING and out_state.get("waiting_approval_id") and latest_chk_id:
-            ap = await session.get(AgentApproval, UUID(str(out_state["waiting_approval_id"])))
-            if ap:
-                ap.checkpoint_id = latest_chk_id
+        now_ts = datetime.now(timezone.utc)
+        completed_ts = (
+            now_ts
+            if target_status
+            in (AgentRunStatus.SUCCEEDED, AgentRunStatus.FAILED, AgentRunStatus.CANCELLED, AgentRunStatus.TIMEOUT)
+            else run.completed_at
+        )
+        upd = await session.execute(
+            update(AgentRun)
+            .where(
+                AgentRun.tenant_id == identity.tenant_id,
+                AgentRun.id == run.id,
+                AgentRun.fencing_token == lease.fencing_token,
+            )
+            .values(
+                status=target_status,
+                current_node=str(out_state.get("current_node") or ""),
+                current_checkpoint_id=latest_chk_id or run.current_checkpoint_id,
+                step_count=int(out_state.get("step_count", run.step_count)),
+                total_input_tokens=int(out_state.get("input_tokens", run.total_input_tokens)),
+                total_output_tokens=int(out_state.get("output_tokens", run.total_output_tokens)),
+                total_tokens=int(out_state.get("tokens_used", run.total_tokens)),
+                total_cost=Decimal(str(out_state.get("cost_decimal", run.total_cost))),
+                currency=str(out_state.get("currency", run.currency or "USD")).upper(),
+                lease_expires_at=None,
+                output_payload=out_payload,
+                error_code=out_state.get("error_code") if out_state.get("error_code") is not None else run.error_code,
+                error_message=(
+                    str(out_state.get("error_message"))[:500]
+                    if out_state.get("error_message") is not None
+                    else run.error_message
+                ),
+                completed_at=completed_ts,
+                updated_at=now_ts,
+            )
+        )
+        if upd.rowcount == 0:
+            await session.rollback()
+            raise ConflictError(
+                f"Stale worker commit rejected (expected fencing_token={lease.fencing_token})",
+                code=AgentErrorCode.STALE_FENCING_TOKEN,
+            )
+
+        # Update approval row(s) with latest checkpoint ID if paused for HITL
+        if target_status == AgentRunStatus.WAITING and latest_chk_id:
+            waiting_ids = list(out_state.get("waiting_approval_ids") or [])
+            if not waiting_ids and out_state.get("waiting_approval_id"):
+                waiting_ids = [str(out_state["waiting_approval_id"])]
+            for wid in waiting_ids:
+                ap = await session.get(AgentApproval, UUID(str(wid)))
+                if ap:
+                    ap.checkpoint_id = latest_chk_id
 
         await session.commit()
         await session.refresh(run)
@@ -294,18 +364,27 @@ async def execute_run(
     except ConflictError:
         raise
     except Exception as exc:
-        await session.refresh(run)
-        if run.fencing_token == lease.fencing_token and run.status == AgentRunStatus.RUNNING:
-            transition_run_status(
-                run,
-                AgentRunStatus.FAILED,
-                expected_fencing_token=lease.fencing_token,
-                error_code=AgentErrorCode.INTERNAL_ERROR,
-                error_message=redact_sensitive_text(str(exc)),
+        await apply_async_agent_rls_context(session, identity.tenant_id)
+        now_ts = datetime.now(timezone.utc)
+        await session.execute(
+            update(AgentRun)
+            .where(
+                AgentRun.tenant_id == identity.tenant_id,
+                AgentRun.id == run.id,
+                AgentRun.fencing_token == lease.fencing_token,
+                AgentRun.status == AgentRunStatus.RUNNING,
             )
-            run.lease_expires_at = None
-            await session.commit()
-            await session.refresh(run)
+            .values(
+                status=AgentRunStatus.FAILED,
+                error_code=AgentErrorCode.INTERNAL_ERROR,
+                error_message=redact_sensitive_text(str(exc))[:500],
+                lease_expires_at=None,
+                completed_at=now_ts,
+                updated_at=now_ts,
+            )
+        )
+        await session.commit()
+        await session.refresh(run)
         raise
     finally:
         await coord.release_run_lease(lease)
@@ -377,6 +456,43 @@ async def resume_run(
             f"Cannot resume run in status '{run.status}'; allowed: WAITING, FAILED, TIMEOUT, READY",
             code=AgentErrorCode.INVALID_STATE_TRANSITION,
         )
+
+    # M4-04: Forbid manual /resume on WAITING runs that still have PENDING human approvals!
+    if run.status == AgentRunStatus.WAITING:
+        pending_count = int(
+            await session.scalar(
+                select(func.count(AgentApproval.id)).where(
+                    AgentApproval.tenant_id == identity.tenant_id,
+                    AgentApproval.run_id == run.id,
+                    AgentApproval.status == "PENDING",
+                )
+            )
+            or 0
+        )
+        if pending_count > 0:
+            raise ConflictError(
+                f"Cannot resume run while {pending_count} PENDING human approval(s) remain unreviewed",
+                code=AgentErrorCode.CONFLICT,
+            )
+
+    if approved_approval_id:
+        ap_row = await session.scalar(
+            select(AgentApproval).where(
+                AgentApproval.tenant_id == identity.tenant_id,
+                AgentApproval.id == UUID(str(approved_approval_id)),
+                AgentApproval.run_id == run.id,
+            )
+        )
+        if (
+            ap_row is None
+            or ap_row.status != "APPROVED"
+            or ap_row.reviewed_by is None
+            or ap_row.reviewed_by == ap_row.requested_by
+        ):
+            raise ConflictError(
+                "Invalid or unapproved approval_id provided for resume (SoD & status verified)",
+                code=AgentErrorCode.CONFLICT,
+            )
 
     target_chk = checkpoint_id or run.current_checkpoint_id
     if not target_chk:
@@ -474,17 +590,46 @@ async def review_approval(
         return approval, run
 
     if auto_resume and run.status == AgentRunStatus.WAITING:
-        run = await resume_run(
-            session,
-            identity=identity,
-            run_id=run.id,
-            checkpoint_id=approval.checkpoint_id,
-            approved_approval_id=str(approval.id),
-            session_factory=sf,
-            coordinator=coordinator,
-            model_client=model_client,
-            tool_executor=tool_executor,
+        # In multi-tool approval batches, wait until ALL pending approvals for this run are approved
+        remaining_pending = int(
+            await session.scalar(
+                select(func.count(AgentApproval.id)).where(
+                    AgentApproval.tenant_id == identity.tenant_id,
+                    AgentApproval.run_id == run.id,
+                    AgentApproval.status == "PENDING",
+                )
+            )
+            or 0
         )
+        if remaining_pending == 0:
+            # M4-04: Strictly resume with initiator identity & permission intersection (NEVER inherit reviewer privileges!)
+            in_payload = run.input_payload or {}
+            raw_init_perms = in_payload.get("_initiator_permissions")
+            if isinstance(raw_init_perms, list):
+                init_perms = frozenset(str(p) for p in raw_init_perms)
+                effective_perms = init_perms & identity.permissions
+            else:
+                effective_perms = frozenset({"ai:agent:read", "ai:agent:run", "ai:tool:read", "ai:model:invoke"}) & identity.permissions
+            init_roles = tuple(str(r) for r in (in_payload.get("_initiator_roles") or ()))
+            init_is_sup = bool(in_payload.get("_initiator_is_hq_supervisory", False))
+            resumed_identity = replace(
+                identity,
+                user_id=run.user_id,
+                roles=init_roles,
+                permissions=effective_perms,
+                is_hq_supervisory=init_is_sup or identity.is_hq_supervisory,
+            )
+            run = await resume_run(
+                session,
+                identity=resumed_identity,
+                run_id=run.id,
+                checkpoint_id=approval.checkpoint_id,
+                approved_approval_id=str(approval.id),
+                session_factory=sf,
+                coordinator=coordinator,
+                model_client=model_client,
+                tool_executor=tool_executor,
+            )
     return approval, run
 
 
@@ -684,8 +829,13 @@ async def get_agent_observability_summary(session: AsyncSession, *, tenant_id: U
     costs_by_currency: dict[str, Decimal] = defaultdict(lambda: Decimal("0.000000"))
     failure_reasons: dict[str, int] = defaultdict(int)
     for r in runs:
-        curr = (r.currency or "USD").upper()
-        costs_by_currency[curr] += Decimal(str(r.total_cost or "0"))
+        per_curr = (r.output_payload or {}).get("costs_by_currency") if isinstance(r.output_payload, dict) else None
+        if isinstance(per_curr, dict) and per_curr:
+            for c_code, c_val in per_curr.items():
+                costs_by_currency[str(c_code).upper()] += Decimal(str(c_val or "0"))
+        else:
+            curr = (r.currency or "USD").upper()
+            costs_by_currency[curr] += Decimal(str(r.total_cost or "0"))
         if r.error_code:
             failure_reasons[r.error_code] += 1
 

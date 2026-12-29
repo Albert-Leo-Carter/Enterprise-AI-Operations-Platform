@@ -59,7 +59,7 @@ services:
     environment:
       COLD_ARCHIVE_ROOT: /app/cold_archive
       PROMETHEUS_MULTIPROC_DIR: /tmp/rx_prom
-    command: ["sh", "-c", "rm -rf /tmp/rx_prom && mkdir -p /tmp/rx_prom && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2 --proxy-headers --forwarded-allow-ips '*'"]
+    command: ["sh", "-c", "rm -rf /tmp/rx_prom && mkdir -p /tmp/rx_prom && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2 --proxy-headers --forwarded-allow-ips \"${TRUSTED_PROXY_IPS:-172.16.0.0/12,10.0.0.0/8,127.0.0.1}\""]
     volumes:
       - shared_storage:/app/storage
       - cold_archive:/app/cold_archive

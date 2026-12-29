@@ -58,3 +58,12 @@ class AccountLockedError(IAMError):
 class RateLimitError(IAMError):
     def __init__(self, message: str = "Too many attempts; please try again later") -> None:
         super().__init__(code="RATE_LIMIT_429", message=message, status_code=429)
+
+
+class ServiceUnavailableError(IAMError):
+    def __init__(
+        self,
+        message: str = "Security state store unavailable",
+        code: str = "REVOCATION_STORE_UNAVAILABLE_503",
+    ) -> None:
+        super().__init__(code=code, message=message, status_code=503)

@@ -188,12 +188,20 @@ async def test_hitl_high_risk_approval_sod_and_resume(
 
 
 @pytest.mark.asyncio
-async def test_internal_rest_mcp_adapters_and_ssrf_guard(db_session: AsyncSession) -> None:
+async def test_internal_rest_mcp_adapters_and_ssrf_guard(db_session: AsyncSession, monkeypatch) -> None:
+    import socket
+
     # SSRF guard blocks metadata & private IPs
     with pytest.raises(ValidationAgentError):
         validate_tool_endpoint("http://169.254.169.254/latest/meta-data/")
     with pytest.raises(ValidationAgentError):
         validate_tool_endpoint("http://127.0.0.1:5433/db")
+
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda _h, p, **_kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", p))],
+    )
 
     tid = uuid4()
     uid = uuid4()

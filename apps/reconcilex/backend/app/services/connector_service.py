@@ -5,9 +5,12 @@ from __future__ import annotations
 import asyncio
 from datetime import date, datetime, timedelta, timezone
 import hashlib
+import logging
 from pathlib import Path
 from typing import Any
 from uuid import UUID
+
+from app.core.platform_bridge import shared_redact_sensitive_text
 
 from croniter import croniter
 from sqlalchemy import func, select, update
@@ -32,7 +35,12 @@ from app.core.exceptions import (
     UnauthorizedError,
 )
 from app.core.security import acquire_distributed_lock
-from app.core.tenant import apply_async_rls_context, apply_sync_rls_context, get_tenant_storage_dir
+from app.core.tenant import (
+    apply_async_rls_context,
+    apply_sync_rls_context,
+    get_tenant_storage_dir,
+    tenant_sync_session,
+)
 from app.core.uuid_utils import generate_uuid7
 from app.db.session import SyncSessionLocal
 from app.engines.connectors.security import (
@@ -58,6 +66,7 @@ from app.services.import_service import _safe_raw_filename, upload_and_import_ba
 from app.services.standardization_runner import run_batch_standardization_sync
 
 _ALLOWED_CRED_KEYS = frozenset({"username", "password", "private_key", "passphrase", "api_token", "api_key", "webhook_secret"})
+logger = logging.getLogger(__name__)
 
 
 def _compute_next_run(cron_expr: str | None, *, base_time: datetime | None = None) -> datetime | None:
@@ -1128,85 +1137,103 @@ async def ingest_signed_webhook(
 
 
 def dispatch_due_connectors_sync(*, now_utc: datetime | None = None) -> dict[str, int]:
-    """Celery Beat periodic scanner dispatching due scheduled SFTP / HTTP_API connectors."""
+    """Celery Beat periodic scanner dispatching due scheduled SFTP / HTTP_API connectors (RX2-04 isolated)."""
     now = now_utc or datetime.now(timezone.utc)
     with SyncSessionLocal() as list_sess:
         tenants = list_sess.execute(select(Tenant.id).where(Tenant.status == "ACTIVE")).scalars().all()
 
     dispatched = 0
+    failed_tenants = 0
     settings = get_settings()
 
     for tid in tenants:
         to_enqueue: list[tuple[str, str]] = []
-        with SyncSessionLocal() as session:
-            apply_sync_rls_context(session, tid)
-            due = (
-                session.execute(
-                    select(DataConnector).where(
-                        DataConnector.tenant_id == tid,
-                        DataConnector.is_active.is_(True),
-                        DataConnector.schedule_enabled.is_(True),
-                        DataConnector.connector_type.in_(("SFTP", "HTTP_API")),
-                        DataConnector.next_run_at.is_not(None),
-                        DataConnector.next_run_at <= now,
+        try:
+            with tenant_sync_session(tid, trace_id="beat-connectors", verify_active=False) as session:
+                due = (
+                    session.execute(
+                        select(DataConnector).where(
+                            DataConnector.tenant_id == tid,
+                            DataConnector.is_active.is_(True),
+                            DataConnector.schedule_enabled.is_(True),
+                            DataConnector.connector_type.in_(("SFTP", "HTTP_API")),
+                            DataConnector.next_run_at.is_not(None),
+                            DataConnector.next_run_at <= now,
+                        )
                     )
+                    .scalars()
+                    .all()
                 )
-                .scalars()
-                .all()
+                for conn in due:
+                    if not conn.schedule_cron:
+                        continue
+                    old_due = conn.next_run_at
+                    nxt = _compute_next_run(conn.schedule_cron, base_time=now)
+                    cas = session.execute(
+                        update(DataConnector)
+                        .where(
+                            DataConnector.id == conn.id,
+                            DataConnector.tenant_id == tid,
+                            DataConnector.next_run_at == old_due,
+                        )
+                        .values(next_run_at=nxt, updated_at=now)
+                    )
+                    if cas.rowcount == 0:
+                        continue
+
+                    slot_key = f"sched:{conn.id}:{int(old_due.timestamp())}"[:128]
+                    existing_run = session.scalar(
+                        select(ConnectorRun.id).where(
+                            ConnectorRun.tenant_id == tid,
+                            ConnectorRun.idempotency_key == slot_key,
+                        )
+                    )
+                    if existing_run is not None:
+                        continue
+
+                    run = ConnectorRun(
+                        tenant_id=tid,
+                        connector_id=conn.id,
+                        trigger_mode="SCHEDULED",
+                        idempotency_key=slot_key,
+                        status="PENDING",
+                        batches_created=[],
+                    )
+                    session.add(run)
+                    session.flush()
+                    to_enqueue.append((str(tid), str(run.id)))
+                    dispatched += 1
+                session.commit()
+        except Exception as exc:
+            failed_tenants += 1
+            logger.error(
+                "Scheduled connector dispatch failed for tenant %s: %s",
+                tid,
+                shared_redact_sensitive_text(str(exc)),
             )
-            for conn in due:
-                if not conn.schedule_cron:
-                    continue
-                old_due = conn.next_run_at
-                nxt = _compute_next_run(conn.schedule_cron, base_time=now)
-                cas = session.execute(
-                    update(DataConnector)
-                    .where(
-                        DataConnector.id == conn.id,
-                        DataConnector.tenant_id == tid,
-                        DataConnector.next_run_at == old_due,
-                    )
-                    .values(next_run_at=nxt, updated_at=now)
-                )
-                if cas.rowcount == 0:
-                    continue
-
-                slot_key = f"sched:{conn.id}:{int(old_due.timestamp())}"[:128]
-                existing_run = session.scalar(
-                    select(ConnectorRun.id).where(
-                        ConnectorRun.tenant_id == tid,
-                        ConnectorRun.idempotency_key == slot_key,
-                    )
-                )
-                if existing_run is not None:
-                    continue
-
-                run = ConnectorRun(
-                    tenant_id=tid,
-                    connector_id=conn.id,
-                    trigger_mode="SCHEDULED",
-                    idempotency_key=slot_key,
-                    status="PENDING",
-                    batches_created=[],
-                )
-                session.add(run)
-                session.flush()
-                to_enqueue.append((str(tid), str(run.id)))
-                dispatched += 1
-            session.commit()
+            continue
 
         for tenant_s, run_s in to_enqueue:
-            if settings.CELERY_TASK_ALWAYS_EAGER:
-                with SyncSessionLocal() as exec_sess:
-                    execute_connector_run_sync(
-                        exec_sess,
-                        tenant_id=UUID(tenant_s),
-                        run_id=UUID(run_s),
-                        task_id=f"sched-eager-{run_s}",
-                    )
-            else:
-                from app.tasks.connector_tasks import execute_connector_run_task
+            try:
+                if settings.CELERY_TASK_ALWAYS_EAGER:
+                    with tenant_sync_session(tenant_s, trace_id=f"sched-eager-{run_s}") as exec_sess:
+                        execute_connector_run_sync(
+                            exec_sess,
+                            tenant_id=UUID(tenant_s),
+                            run_id=UUID(run_s),
+                            task_id=f"sched-eager-{run_s}",
+                        )
+                else:
+                    from app.tasks.connector_tasks import execute_connector_run_task
 
-                execute_connector_run_task.delay(tenant_s, run_s, None, None)
+                    execute_connector_run_task.delay(tenant_s, run_s, None, None)
+            except Exception as exc:
+                failed_tenants += 1
+                logger.error(
+                    "Connector run enqueue/exec failed for tenant %s run %s: %s",
+                    tenant_s,
+                    run_s,
+                    shared_redact_sensitive_text(str(exc)),
+                )
 
-    return {"dispatched_connectors": dispatched}
+    return {"dispatched_connectors": dispatched, "failed_tenants": failed_tenants}

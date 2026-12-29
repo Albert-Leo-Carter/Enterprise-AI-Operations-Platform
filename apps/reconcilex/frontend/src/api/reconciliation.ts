@@ -1,4 +1,8 @@
-import { apiClient, createIdempotencyKey } from './client'
+import {
+  apiClient,
+  clearScopedIdempotencyKey,
+  getOrCreateScopedIdempotencyKey,
+} from './client'
 import type {
   ApiResponse,
   ExceptionCluster,
@@ -69,10 +73,15 @@ export async function createJobApi(payload: {
   biz_date_start: string
   biz_date_end: string
   input_batch_ids: Record<string, string[]>
+  idempotencyKey?: string
 }): Promise<ReconciliationJob> {
-  const { data } = await apiClient.post<ApiResponse<ReconciliationJob>>('/reconciliation/jobs', payload, {
-    headers: { 'Idempotency-Key': createIdempotencyKey() },
+  const { idempotencyKey, ...body } = payload
+  const scopeKey = `recon_job:${body.rule_id}:${body.biz_date_start}:${body.biz_date_end}:${JSON.stringify(body.input_batch_ids)}`
+  const idemKey = idempotencyKey || getOrCreateScopedIdempotencyKey(scopeKey)
+  const { data } = await apiClient.post<ApiResponse<ReconciliationJob>>('/reconciliation/jobs', body, {
+    headers: { 'Idempotency-Key': idemKey },
   })
+  clearScopedIdempotencyKey(scopeKey)
   return data.data
 }
 

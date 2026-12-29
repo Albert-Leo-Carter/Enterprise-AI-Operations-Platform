@@ -18,7 +18,7 @@ from app.core.config import get_settings
 from app.core.decimal_utils import ZERO_DECIMAL, format_money, quantize_money
 from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError, ReconcileXError
 from app.core.security import acquire_distributed_lock, enforce_sod, evaluate_approval_requirements, require_permission
-from app.core.tenant import apply_sync_rls_context
+from app.core.tenant import apply_for_update_if_supported, apply_sync_rls_context
 from app.db.session import SyncSessionLocal
 from app.engines.reverify.engine import verify_exception_resolution
 from app.models.exception import (
@@ -246,6 +246,40 @@ def run_ai_analysis_sync(
             if existing is not None:
                 return existing
             raise ConflictError("AI analysis is already running for this exception")
+
+        # Serialize DB mutations on this exception row and deduplicate Celery redeliveries by trace_id
+        session.scalar(
+            apply_for_update_if_supported(
+                select(ReconciliationException).where(
+                    ReconciliationException.tenant_id == tenant_id,
+                    ReconciliationException.id == exception_id,
+                ),
+                session,
+            )
+        )
+        if trace_id and trace_id not in ("ai-worker", "ai-celery"):
+            prior_audit = session.scalar(
+                select(AuditLog)
+                .where(
+                    AuditLog.tenant_id == tenant_id,
+                    AuditLog.action == "AI_EXCEPTION_ANALYZED",
+                    AuditLog.resource_id == exception_id,
+                    AuditLog.trace_id == trace_id,
+                )
+                .order_by(AuditLog.created_at.desc())
+            )
+            if prior_audit is not None and isinstance(prior_audit.after_state, dict):
+                prior_id = prior_audit.after_state.get("analysis_id")
+                if prior_id:
+                    prior_run = session.scalar(
+                        select(AiAnalysisRun).where(
+                            AiAnalysisRun.tenant_id == tenant_id,
+                            AiAnalysisRun.id == UUID(str(prior_id)),
+                        )
+                    )
+                    if prior_run is not None:
+                        return prior_run
+
         run = run_exception_attribution(session, tenant_id=tenant_id, exception_id=exception_id)
         session.add(
             AuditLog(

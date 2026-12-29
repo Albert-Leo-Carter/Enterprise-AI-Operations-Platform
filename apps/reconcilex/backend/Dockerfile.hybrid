@@ -4,7 +4,8 @@ ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1
+    PIP_NO_CACHE_DIR=1 \
+    PYTHONPATH=/app:/app/vendor/iam_sdk:/app/vendor/platform_core
 
 WORKDIR /app
 
@@ -14,11 +15,12 @@ RUN pip install --default-timeout=60 --retries 5 \
     -r requirements.txt
 
 RUN useradd -m -u 10001 appuser && \
-    mkdir -p /app/storage /app/duckdb_tmp /app/cold_archive /app/vendor/iam_sdk && \
+    mkdir -p /app/storage /app/duckdb_tmp /app/cold_archive /app/vendor/iam_sdk /app/vendor/platform_core && \
     chown -R appuser:appuser /app
 
 COPY --chown=appuser:appuser . .
 COPY --from=iam_sdk --chown=appuser:appuser . /app/vendor/iam_sdk
+COPY --from=platform_core --chown=appuser:appuser . /app/vendor/platform_core
 
 USER appuser
 

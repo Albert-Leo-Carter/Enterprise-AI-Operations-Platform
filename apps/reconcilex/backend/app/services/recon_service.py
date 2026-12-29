@@ -13,6 +13,7 @@ from decimal import Decimal
 from uuid import UUID
 
 from sqlalchemy import delete, func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
@@ -20,11 +21,12 @@ from app.core.audit import write_audit_log
 from app.core.config import get_settings
 from app.core.decimal_utils import ZERO_DECIMAL, format_money, parse_money, quantize_money
 from app.core.exceptions import ConflictError, NotFoundError, ReconcileXError
-from app.core.security import acquire_distributed_lock
+from app.core.security import acquire_distributed_lock_lease
 from app.core.tenant import apply_sync_rls_context
 from app.core.uuid_utils import generate_uuid7
 from app.db.bulk import bulk_insert_rows
 from app.db.session import SyncSessionLocal
+from app.services.task_heartbeat import TaskLeaseHeartbeat, TaskOwnershipLostError
 
 _MATCH_COLUMNS: tuple[str, ...] = (
     "id",
@@ -373,7 +375,34 @@ async def create_and_run_job(
         created_by=user_id,
     )
     session.add(job)
-    await session.flush()
+    try:
+        await session.flush()
+    except IntegrityError:
+        await session.rollback()
+        existing_race = await session.scalar(
+            select(ReconciliationJob).where(
+                ReconciliationJob.tenant_id == tenant_id,
+                ReconciliationJob.idempotency_key == idempotency_key,
+            )
+        )
+        if existing_race is not None:
+            existing_batches = {
+                k: [str(x) for x in v] for k, v in (existing_race.input_batch_ids or {}).items() if v
+            }
+            same_request = (
+                existing_race.rule_id == payload.rule_id
+                and existing_race.biz_date_start == payload.biz_date_start
+                and existing_race.biz_date_end == payload.biz_date_end
+                and existing_batches == serialized_batches
+            )
+            if not same_request:
+                raise ConflictError(
+                    "Idempotency-Key conflict: request payload differs from original reconciliation job",
+                    code="IDEMPOTENCY_CONFLICT_409",
+                    detail={"existing_job_id": str(existing_race.id)},
+                )
+            return existing_race
+        raise
 
     await write_audit_log(
         session,
@@ -567,13 +596,21 @@ def run_reconciliation_job_sync(
     tenant_id: UUID,
     job_id: UUID,
     task_id: str,
+    lease_ttl_seconds: int = 180,
+    heartbeat_interval_seconds: float = 15.0,
 ) -> dict:
-    """Execute deterministic DuckDB reconciliation with distributed lock, CAS transitions & idempotent cleanup."""
-    with acquire_distributed_lock(f"recon:{tenant_id}:{job_id}", ttl_seconds=900) as acquired:
-        if not acquired:
+    """Execute deterministic DuckDB reconciliation with distributed lock, lease heartbeat & CAS transitions."""
+    with acquire_distributed_lock_lease(f"recon:{tenant_id}:{job_id}", ttl_seconds=lease_ttl_seconds) as lease:
+        if not lease:
             return {"job_id": str(job_id), "skipped": True, "reason": "lock_held"}
         return _execute_reconciliation_job_locked(
-            session, tenant_id=tenant_id, job_id=job_id, task_id=task_id
+            session,
+            tenant_id=tenant_id,
+            job_id=job_id,
+            task_id=task_id,
+            lock_lease=lease,
+            lease_ttl_seconds=lease_ttl_seconds,
+            heartbeat_interval_seconds=heartbeat_interval_seconds,
         )
 
 
@@ -583,6 +620,9 @@ def _execute_reconciliation_job_locked(
     tenant_id: UUID,
     job_id: UUID,
     task_id: str,
+    lock_lease=None,
+    lease_ttl_seconds: int = 180,
+    heartbeat_interval_seconds: float = 15.0,
 ) -> dict:
     apply_sync_rls_context(session, tenant_id)
     now = datetime.now(timezone.utc)
@@ -602,6 +642,17 @@ def _execute_reconciliation_job_locked(
         session.rollback()
         return {"job_id": str(job_id), "skipped": True, "reason": "not_runnable_status"}
 
+    cp_init_payload = (
+        {
+            "owner_token": lock_lease.token,
+            "lock_key": lock_lease.lock_key,
+            "fencing_token": lock_lease.fencing_token,
+            "lease_ttl_seconds": lease_ttl_seconds,
+            "heartbeat_count": 0,
+        }
+        if lock_lease is not None
+        else {}
+    )
     checkpoint = TaskCheckpoint(
         tenant_id=tenant_id,
         task_type="RECONCILE",
@@ -611,9 +662,27 @@ def _execute_reconciliation_job_locked(
         stage_status="RUNNING",
         progress_pct=10,
         last_heartbeat_at=now,
+        checkpoint_payload=cp_init_payload,
     )
     session.add(checkpoint)
     session.commit()
+
+    hb = (
+        TaskLeaseHeartbeat(
+            tenant_id=tenant_id,
+            checkpoint_id=checkpoint.id,
+            task_id=task_id,
+            lock_lease=lock_lease,
+            lease_ttl_seconds=lease_ttl_seconds,
+            heartbeat_interval_seconds=heartbeat_interval_seconds,
+            initial_stage="STAGING",
+            initial_progress_pct=10,
+        )
+        if lock_lease is not None
+        else None
+    )
+    if hb is not None:
+        hb.start_background(session=session)
 
     try:
         apply_sync_rls_context(session, tenant_id)
@@ -710,6 +779,9 @@ def _execute_reconciliation_job_locked(
         right_bids = [UUID(x) for x in job.input_batch_ids.get("right", [])]
         third_bids = [UUID(x) for x in job.input_batch_ids.get("third", [])]
 
+        if hb is not None:
+            hb.beat(stage="LOADING_TRANSACTIONS", progress_pct=25, session=session, force=True)
+
         left_recs = _load_tx_records(session, tenant_id=tenant_id, batch_ids=left_bids, amount_field=amount_field)
         right_recs = _load_tx_records(session, tenant_id=tenant_id, batch_ids=right_bids, amount_field=amount_field)
         third_recs = _load_tx_records(session, tenant_id=tenant_id, batch_ids=third_bids, amount_field=amount_field)
@@ -798,6 +870,9 @@ def _execute_reconciliation_job_locked(
                     )
                 )
 
+        if hb is not None:
+            hb.beat(stage="MATCHING", progress_pct=50, session=session, force=True)
+
         # Deterministic DuckDB execution
         run_res = run_reconciliation(
             left_recs,
@@ -811,6 +886,17 @@ def _execute_reconciliation_job_locked(
         )
         # Release input pools promptly before bulk DB writes to cap Worker peak RSS
         del left_recs, right_recs, third_recs, adj_left, adj_right, adj_third, open_carryovers
+
+        if hb is not None:
+            hb.beat(stage="PERSISTING_RESULTS", progress_pct=75, session=session, force=True)
+            # Enforce lease & checkpoint ownership BEFORE persisting outputs to block stale workers (RX2-01)
+            cp = hb.verify_ownership_or_raise(session)
+        else:
+            cp = session.scalar(
+                select(TaskCheckpoint).where(
+                    TaskCheckpoint.id == checkpoint.id, TaskCheckpoint.tenant_id == tenant_id
+                )
+            )
 
         persist_ts = datetime.now(timezone.utc)
         if run_res.matches:
@@ -943,32 +1029,46 @@ def _execute_reconciliation_job_locked(
             )
             run_res.exceptions.clear()
         finished_at = datetime.now(timezone.utc)
-        job.status = "COMPLETED"
-        job.current_stage = "FINALIZE"
-        job.left_total_count = run_res.left_total_count
-        job.right_total_count = run_res.right_total_count
-        job.left_total_amount = run_res.left_total_amount
-        job.right_total_amount = run_res.right_total_amount
-        job.matched_count = run_res.matched_count
-        job.matched_amount = run_res.matched_amount
-        job.exception_count = exc_cnt
-        job.unresolved_exception_count = exc_cnt
-        job.net_diff_amount = run_res.net_diff_amount
-        job.carryover_settled_count = actual_co_settled_cnt
-        job.carryover_settled_amount = actual_co_settled_amt
-        job.finished_at = finished_at
+        if hb is not None:
+            cp = hb.verify_ownership_or_raise(session)
 
-        cp = session.scalar(
-            select(TaskCheckpoint).where(
-                TaskCheckpoint.id == checkpoint.id, TaskCheckpoint.tenant_id == tenant_id
+        cas_complete = session.execute(
+            update(ReconciliationJob)
+            .where(
+                ReconciliationJob.id == job_id,
+                ReconciliationJob.tenant_id == tenant_id,
+                ReconciliationJob.status == "RUNNING",
+            )
+            .values(
+                status="COMPLETED",
+                current_stage="FINALIZE",
+                left_total_count=run_res.left_total_count,
+                right_total_count=run_res.right_total_count,
+                left_total_amount=run_res.left_total_amount,
+                right_total_amount=run_res.right_total_amount,
+                matched_count=run_res.matched_count,
+                matched_amount=run_res.matched_amount,
+                exception_count=exc_cnt,
+                unresolved_exception_count=exc_cnt,
+                net_diff_amount=run_res.net_diff_amount,
+                carryover_settled_count=actual_co_settled_cnt,
+                carryover_settled_amount=actual_co_settled_amt,
+                finished_at=finished_at,
             )
         )
+        if cas_complete.rowcount == 0:
+            raise TaskOwnershipLostError(f"ReconciliationJob {job_id} is no longer RUNNING")
+
         if cp is not None:
             cp.stage = "FINALIZE"
             cp.stage_status = "COMPLETED"
             cp.progress_pct = 100
             cp.last_heartbeat_at = finished_at
-            cp.checkpoint_payload = run_res.stage_stats
+            cp.checkpoint_payload = (
+                hb.build_payload({"stage_stats": run_res.stage_stats})
+                if hb is not None
+                else run_res.stage_stats
+            )
 
         session.add(
             AuditLog(
@@ -1002,6 +1102,9 @@ def _execute_reconciliation_job_locked(
             "matched_count": run_res.matched_count,
             "exception_count": exc_cnt,
         }
+    except TaskOwnershipLostError:
+        session.rollback()
+        return {"job_id": str(job_id), "skipped": True, "reason": "ownership_lost"}
     except Exception as exc:
         try:
             from app.core.metrics import record_recon_job
@@ -1011,23 +1114,31 @@ def _execute_reconciliation_job_locked(
             pass
         session.rollback()
         apply_sync_rls_context(session, tenant_id)
-        session.execute(
-            update(ReconciliationJob)
-            .where(ReconciliationJob.id == job_id, ReconciliationJob.tenant_id == tenant_id)
-            .values(status="FAILED")
-        )
         cp = session.scalar(
             select(TaskCheckpoint).where(
+                TaskCheckpoint.id == checkpoint.id,
                 TaskCheckpoint.tenant_id == tenant_id,
-                TaskCheckpoint.business_id == job_id,
                 TaskCheckpoint.celery_task_id == task_id,
+                TaskCheckpoint.stage_status == "RUNNING",
             )
         )
         if cp is not None:
+            session.execute(
+                update(ReconciliationJob)
+                .where(
+                    ReconciliationJob.id == job_id,
+                    ReconciliationJob.tenant_id == tenant_id,
+                    ReconciliationJob.status == "RUNNING",
+                )
+                .values(status="FAILED")
+            )
             cp.stage_status = "FAILED"
             cp.error_message = str(exc)
-        session.commit()
+            session.commit()
         raise
+    finally:
+        if hb is not None:
+            hb.stop_background()
 
 
 async def resume_job(

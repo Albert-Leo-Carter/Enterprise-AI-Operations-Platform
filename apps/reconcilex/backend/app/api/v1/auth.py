@@ -7,8 +7,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_context, get_tenant_db, require_perm
 from app.core.audit import write_audit_log
-from app.core.config import get_settings
-from app.core.exceptions import ForbiddenError
+from app.core.config import VALID_AUTH_MODES, get_settings
+from app.core.exceptions import ForbiddenError, UnauthorizedError
 from app.core.security import revoke_token_jti
 from app.core.tenant import TenantContext
 from app.db.session import get_db_session
@@ -63,6 +63,14 @@ async def login_endpoint(
     payload: LoginRequest,
     session: AsyncSession = Depends(get_db_session),
 ) -> ApiResponse[TokenResponse]:
+    auth_mode = (get_settings().AUTH_MODE or "").strip().lower()
+    if auth_mode not in VALID_AUTH_MODES:
+        raise UnauthorizedError("Authentication service misconfigured (invalid AUTH_MODE)")
+    if auth_mode == "iam":
+        raise ForbiddenError(
+            "Local password login is disabled when AUTH_MODE=iam; authenticate via EAOP Group IAM",
+            code="LOCAL_LOGIN_DISABLED_403",
+        )
     client_ip = request.client.host if request.client else None
     data = await auth_service.authenticate_user(session, payload, client_ip=client_ip)
     return ApiResponse(data=data, trace_id=request.state.trace_id)
@@ -95,7 +103,13 @@ async def me_endpoint(
     ctx: TenantContext = Depends(get_current_context),
     session: AsyncSession = Depends(get_tenant_db),
 ) -> ApiResponse[UserProfile]:
-    profile = await auth_service.get_user_profile(session, tenant_id=ctx.tenant_id, user_id=ctx.user_id)
+    profile = await auth_service.get_user_profile(
+        session,
+        tenant_id=ctx.tenant_id,
+        user_id=ctx.user_id,
+        override_roles=list(ctx.roles) if ctx.roles else None,
+        override_permissions=sorted(ctx.permissions) if ctx.permissions else None,
+    )
     return ApiResponse(data=profile, trace_id=request.state.trace_id)
 
 

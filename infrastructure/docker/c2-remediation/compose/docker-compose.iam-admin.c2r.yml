@@ -1,0 +1,46 @@
+# EAOP C2-REMEDIATION Candidate Production Compose Blueprint — Project: eaop-iam-admin (1 container)
+# Covers: C2R-03 (/healthz), C2R-04 (log rotation), C2R-05 (CPU/Mem/PIDs), C2R-06 (dynamic Docker DNS Nginx)
+# WARNING: Candidate blueprint ONLY. Do NOT apply to live CentOS VM without maintenance-window approval.
+
+name: eaop-iam-admin
+
+services:
+  iam-admin:
+    image: ${IAM_ADMIN_IMAGE:-eaop-iam-admin-iam-admin:latest}
+    container_name: eaop-iam-admin
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+      - NET_BIND_SERVICE
+    mem_limit: 128m
+    cpus: 0.5
+    pids_limit: 128
+    stop_grace_period: 10s
+    ports:
+      - "${IAM_ADMIN_BIND_HOST:-127.0.0.1}:${IAM_ADMIN_PORT:-8091}:80"
+    volumes:
+      - ./iam-admin.nginx.hardened.conf:/etc/nginx/conf.d/default.conf:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/healthz || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      - eaop_iam_net
+
+networks:
+  eaop_iam_net:
+    external: true
+    name: eaop_iam_net

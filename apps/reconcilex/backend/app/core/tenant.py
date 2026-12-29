@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Iterator
 from uuid import UUID
 
-from sqlalchemy import event, text
+from sqlalchemy import event, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
@@ -98,3 +100,86 @@ def apply_sync_rls_context(session: Session, tenant_id: UUID) -> None:
             text("SELECT set_config('app.current_tenant_id', :tid, true)"),
             {"tid": str(tenant_id)},
         )
+
+
+def require_valid_tenant_id(raw_tenant_id: UUID | str | None) -> UUID:
+    """Fail-closed validation ensuring every background task carries an explicit valid tenant UUID."""
+    if raw_tenant_id is None:
+        raise ValueError("Missing tenant_id for tenant-scoped execution (fail-closed)")
+    if isinstance(raw_tenant_id, UUID):
+        return raw_tenant_id
+    cleaned = str(raw_tenant_id).strip()
+    if not cleaned:
+        raise ValueError("Empty tenant_id for tenant-scoped execution (fail-closed)")
+    try:
+        return UUID(cleaned)
+    except (ValueError, TypeError) as exc:
+        raise ValueError(f"Invalid tenant_id format {raw_tenant_id!r} (fail-closed)") from exc
+
+
+def clear_session_rls_context(session: Session | AsyncSession) -> None:
+    """Clear bound tenant metadata on session close/teardown to prevent cross-tenant leakage."""
+    sync_sess = session.sync_session if isinstance(session, AsyncSession) else session
+    sync_sess.info.pop("tenant_id", None)
+    bind = sync_sess.get_bind()
+    if bind is not None and bind.dialect.name == "postgresql" and not isinstance(session, AsyncSession):
+        try:
+            sync_sess.execute(text("SELECT set_config('app.current_tenant_id', '', true)"))
+        except Exception:
+            pass
+
+
+@contextmanager
+def tenant_sync_session(
+    tenant_id_raw: UUID | str | None,
+    *,
+    trace_id: str = "",
+    verify_active: bool = True,
+) -> Iterator[Session]:
+    """Fail-closed sync DB session for Celery workers with PG16 FORCE RLS bind and guaranteed cleanup.
+
+    Guarantees:
+    1. Rejects missing/invalid tenant_id immediately before touching tenant-scoped tables.
+    2. Optionally verifies the target tenant exists and is ACTIVE.
+    3. Binds transaction-local PG16 RLS context (`app.current_tenant_id`) and ContextVar.
+    4. Always rolls back uncommitted state, clears RLS session info, and resets ContextVar on exit.
+    """
+    from app.db.session import SyncSessionLocal
+    from app.models.tenant import Tenant
+
+    tenant_id = require_valid_tenant_id(tenant_id_raw)
+    set_tenant_context(TenantContext(tenant_id=tenant_id, trace_id=trace_id))
+    session = SyncSessionLocal()
+    try:
+        if verify_active:
+            status = session.scalar(select(Tenant.status).where(Tenant.id == tenant_id))
+            if status != "ACTIVE":
+                raise PermissionError(f"Tenant {tenant_id} is not ACTIVE (status={status!r}); aborting task")
+        apply_sync_rls_context(session, tenant_id)
+        yield session
+    except Exception:
+        try:
+            session.rollback()
+        except Exception:
+            pass
+        raise
+    finally:
+        try:
+            if session.in_transaction():
+                session.rollback()
+        except Exception:
+            pass
+        clear_session_rls_context(session)
+        try:
+            session.close()
+        finally:
+            set_tenant_context(None)
+
+
+def apply_for_update_if_supported(stmt, session: Session | AsyncSession):
+    """Apply SELECT ... FOR UPDATE on PostgreSQL while staying compatible with SQLite unit tests."""
+    sync_sess = session.sync_session if isinstance(session, AsyncSession) else session
+    bind = sync_sess.get_bind()
+    if bind is not None and bind.dialect.name == "postgresql":
+        return stmt.with_for_update()
+    return stmt

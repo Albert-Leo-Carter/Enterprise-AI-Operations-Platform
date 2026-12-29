@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 import threading
 import time
 from typing import Any
@@ -31,6 +32,8 @@ class IAMVerifier:
         internal_service_key: str = "",
         redis_url: str = "",
         authz_cache_ttl_seconds: int = 30,
+        authz_cache_maxsize: int = 4096,
+        fail_closed_on_redis_error: bool = False,
         http_timeout: float = 3.0,
         static_jwks: dict[str, Any] | None = None,
         http_transport: httpx.AsyncBaseTransport | None = None,
@@ -41,6 +44,8 @@ class IAMVerifier:
         self.internal_service_key = internal_service_key.strip()
         self.redis_url = redis_url.strip()
         self.authz_cache_ttl_seconds = max(int(authz_cache_ttl_seconds), 5)
+        self.authz_cache_maxsize = max(int(authz_cache_maxsize), 64)
+        self.fail_closed_on_redis_error = bool(fail_closed_on_redis_error)
         self.http_timeout = http_timeout
         self._http_transport = http_transport
         self.jwks_client = JWKSClient(
@@ -50,7 +55,7 @@ class IAMVerifier:
             static_jwks=static_jwks,
         )
         self._cache_lock = threading.Lock()
-        self._authz_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._authz_cache: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedDict()
         self._redis_client: Any = None
         self._redis_retry_after: float = 0.0
 
@@ -80,8 +85,15 @@ class IAMVerifier:
             return None
 
     def _check_redis_revocation(self, claims: IAMTokenClaims) -> None:
+        if not self.redis_url or not self.redis_url.startswith(("redis://", "rediss://")):
+            return
         r = self._get_redis()
         if r is None:
+            if self.fail_closed_on_redis_error:
+                raise IAMVerificationError(
+                    "Token revocation store unavailable (fail-closed)",
+                    code="REVOCATION_STORE_UNAVAILABLE_503",
+                )
             return
         try:
             if r.exists(f"eaop:iam:revoked:jti:{claims.jti}"):
@@ -95,9 +107,26 @@ class IAMVerifier:
                 )
         except IAMVerificationError:
             raise
-        except Exception:
+        except Exception as exc:
             self._redis_client = None
             self._redis_retry_after = time.monotonic() + 30.0
+            if self.fail_closed_on_redis_error:
+                raise IAMVerificationError(
+                    "Token revocation store check failed (fail-closed)",
+                    code="REVOCATION_STORE_UNAVAILABLE_503",
+                ) from exc
+
+    def _put_authz_cache(self, cache_key: str, expires_at: float, data: dict[str, Any], now: float) -> None:
+        with self._cache_lock:
+            if cache_key in self._authz_cache:
+                self._authz_cache.move_to_end(cache_key)
+            self._authz_cache[cache_key] = (expires_at, data)
+            if len(self._authz_cache) > self.authz_cache_maxsize:
+                expired_keys = [k for k, (exp, _) in self._authz_cache.items() if exp <= now]
+                for k in expired_keys:
+                    self._authz_cache.pop(k, None)
+                while len(self._authz_cache) > self.authz_cache_maxsize:
+                    self._authz_cache.popitem(last=False)
 
     async def _fetch_effective_authz(self, claims: IAMTokenClaims) -> dict[str, Any]:
         cache_key = f"{claims.tenant_id}:{claims.user_id}:{self.app_code}:{claims.token_version}:{claims.pver}:{claims.hq_tenant_id or ''}"
@@ -105,7 +134,10 @@ class IAMVerifier:
         with self._cache_lock:
             hit = self._authz_cache.get(cache_key)
             if hit is not None and hit[0] > now:
+                self._authz_cache.move_to_end(cache_key)
                 return hit[1]
+            if hit is not None:
+                self._authz_cache.pop(cache_key, None)
 
         params: dict[str, str] = {
             "tenant_id": str(claims.tenant_id),
@@ -136,8 +168,7 @@ class IAMVerifier:
         if int(data.get("token_version", 0)) != claims.token_version:
             raise IAMVerificationError("Access token version superseded", code="TOKEN_REVOKED_401")
 
-        with self._cache_lock:
-            self._authz_cache[cache_key] = (now + self.authz_cache_ttl_seconds, data)
+        self._put_authz_cache(cache_key, now + self.authz_cache_ttl_seconds, data, now)
         return data
 
     async def verify_bearer_token(self, token: str) -> VerifiedIdentity:

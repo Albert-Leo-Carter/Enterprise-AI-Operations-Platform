@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import DateTime, ForeignKey, Index, String, Uuid
+from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base, INETType, TenantScopedMixin, utc_now
@@ -20,6 +20,7 @@ class IAMRefreshSession(Base, TenantScopedMixin):
 
     user_id: Mapped[UUID] = mapped_column(Uuid, ForeignKey("iam_users.id", ondelete="CASCADE"), nullable=False)
     token_family_id: Mapped[UUID] = mapped_column(Uuid, nullable=False)
+    token_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
     token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
     parent_token_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="ACTIVE")  # ACTIVE | ROTATED | REVOKED

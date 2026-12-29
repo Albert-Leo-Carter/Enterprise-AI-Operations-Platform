@@ -1,0 +1,240 @@
+# EAOP Phase 3.5 C3-07 — Isolated Restored PG16 + Redis 7 + M3 Model Gateway + M4 Agent Engine Regression Stack
+#
+# STRICT ISOLATION & C2R INFRASTRUCTURE ALIGNMENT:
+#   - Independent Docker Compose project : eaop-c3-m3-m4-reg
+#   - Independent bridge network         : eaop_c3_m3m4_reg_net (ZERO connection to live IAM/ReconcileX/AI networks)
+#   - Independent named volumes          : eaop_c3_reg_pg_data (restored from C3-03 read-only physical backup), eaop_c3_reg_redis_data
+#   - Loopback-only high ports           : 127.0.0.1:15440 (PG16), 127.0.0.1:16381 (Redis 7), 127.0.0.1:18095 (M3), 127.0.0.1:18096 (M4)
+#   - Zero live production contact       : Uses isolated ephemeral RS256 JWKS stub + MOCK_PROVIDER (commercial LLMs NOT TESTED)
+#   - Security & resource limits         : non-root, privileged=false, no-new-privileges, bounded memory/CPU/PIDs, json-file (10m x 5)
+
+name: eaop-c3-m3-m4-reg
+
+services:
+  eaop-c3-pg-reg:
+    image: postgres:16-bookworm
+    container_name: eaop-c3-pg-reg
+    user: "999:999"
+    restart: unless-stopped
+    privileged: false
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      PGDATA: /var/lib/postgresql/data/pgdata
+      TZ: UTC
+    command:
+      - postgres
+      - -c
+      - max_connections=100
+      - -c
+      - shared_buffers=128MB
+      - -c
+      - archive_mode=off
+      - -c
+      - fsync=on
+      - -c
+      - synchronous_commit=on
+      - -c
+      - log_connections=off
+      - -c
+      - log_disconnections=off
+    ports:
+      - "127.0.0.1:15440:5432"
+    volumes:
+      - eaop_c3_reg_pg_data:/var/lib/postgresql/data
+    networks:
+      - eaop_c3_m3m4_reg_net
+    mem_limit: 512m
+    memswap_limit: 512m
+    cpus: 1.0
+    pids_limit: 256
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U c3_pg_admin -d postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+
+  eaop-c3-redis-reg:
+    image: redis:7.4.12-alpine
+    container_name: eaop-c3-redis-reg
+    user: "999:999"
+    restart: unless-stopped
+    privileged: false
+    security_opt:
+      - no-new-privileges:true
+    command: ["redis-server", "/usr/local/etc/redis/redis.conf"]
+    ports:
+      - "127.0.0.1:16381:6379"
+    volumes:
+      - eaop_c3_reg_redis_data:/data
+      - ../docker/c2-remediation/redis/redis-iam.c2r.conf:/usr/local/etc/redis/redis.conf:ro
+      - ${C3_REG_REDIS_ACL_FILE:?C3_REG_REDIS_ACL_FILE must point to chmod-600 users.acl}:/usr/local/etc/redis/users.acl:ro
+      - ../docker/c2-remediation/redis/eaop_redis_healthcheck.sh:/usr/local/bin/eaop_redis_healthcheck.sh:ro
+      - ${C3_REG_REDIS_HC_PASS_FILE:?C3_REG_REDIS_HC_PASS_FILE must point to chmod-600 healthcheck.pass}:/run/secrets/redis_healthcheck_pass:ro
+    tmpfs:
+      - /run/redis:uid=999,gid=1000,mode=0700
+    networks:
+      - eaop_c3_m3m4_reg_net
+    mem_limit: 128m
+    memswap_limit: 128m
+    cpus: 0.5
+    pids_limit: 128
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/eaop_redis_healthcheck.sh"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+  eaop-c3-jwks-reg:
+    image: eaop-ai-api:phase3-95cfcca
+    container_name: eaop-c3-jwks-reg
+    restart: unless-stopped
+    privileged: false
+    security_opt:
+      - no-new-privileges:true
+    command: ["python", "/opt/c307/jwks_stub.py"]
+    volumes:
+      - ${C3_REG_JWKS_SCRIPT:?C3_REG_JWKS_SCRIPT path required}:/opt/c307/jwks_stub.py:ro
+    networks:
+      - eaop_c3_m3m4_reg_net
+    mem_limit: 128m
+    memswap_limit: 128m
+    cpus: 0.5
+    pids_limit: 128
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8099/health', timeout=3)"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+  eaop-c3-m3-api:
+    image: eaop-ai-api:phase3-95cfcca
+    container_name: eaop-c3-m3-api
+    restart: unless-stopped
+    privileged: false
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      APP_ENV: development
+      HOST: 0.0.0.0
+      PORT: "8095"
+      DATABASE_URL: postgresql+asyncpg://eaop_ai_app:${C3_REG_AI_APP_PASS:?C3_REG_AI_APP_PASS required}@eaop-c3-pg-reg:5432/eaop_ai
+      SYNC_DATABASE_URL: postgresql+psycopg://eaop_ai_app:${C3_REG_AI_APP_PASS:?C3_REG_AI_APP_PASS required}@eaop-c3-pg-reg:5432/eaop_ai
+      REDIS_URL: redis://eaop_ai_gw:${C3_REG_REDIS_GW_PASS:?C3_REG_REDIS_GW_PASS required}@eaop-c3-redis-reg:6379/1
+      REDIS_KEY_PREFIX: "eaop:ai:gateway:"
+      GATEWAY_ENCRYPTION_KEYS: ${C3_REG_FERNET_KEY:?C3_REG_FERNET_KEY required}
+      GATEWAY_ENCRYPTION_KEY_ID: c307-ephemeral-v1
+      IAM_BASE_URL: http://eaop-c3-jwks-reg:8099
+      IAM_ISSUER: https://iam.eaop.internal
+      IAM_APP_CODE: eaop_iam
+      IAM_INTERNAL_SERVICE_KEY: ""
+      ALLOW_MOCK_PROVIDER: "true"
+      METRICS_ENABLED: "true"
+      TZ: UTC
+    ports:
+      - "127.0.0.1:18095:8095"
+    depends_on:
+      eaop-c3-pg-reg:
+        condition: service_healthy
+      eaop-c3-redis-reg:
+        condition: service_healthy
+      eaop-c3-jwks-reg:
+        condition: service_healthy
+    networks:
+      - eaop_c3_m3m4_reg_net
+    mem_limit: 384m
+    memswap_limit: 384m
+    cpus: 1.0
+    pids_limit: 256
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request, json; d=json.loads(urllib.request.urlopen('http://127.0.0.1:8095/health/ready', timeout=3).read()); assert d.get('status')=='ready'"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+
+  eaop-c3-m4-api:
+    image: eaop-agent-api:phase3-0e98dcb
+    container_name: eaop-c3-m4-api
+    restart: unless-stopped
+    privileged: false
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      APP_ENV: development
+      HOST: 0.0.0.0
+      PORT: "8096"
+      DATABASE_URL: postgresql+asyncpg://eaop_ai_app:${C3_REG_AI_APP_PASS:?C3_REG_AI_APP_PASS required}@eaop-c3-pg-reg:5432/eaop_ai
+      SYNC_DATABASE_URL: postgresql+psycopg://eaop_ai_app:${C3_REG_AI_APP_PASS:?C3_REG_AI_APP_PASS required}@eaop-c3-pg-reg:5432/eaop_ai
+      REDIS_URL: redis://eaop_ai_agent:${C3_REG_REDIS_AGENT_PASS:?C3_REG_REDIS_AGENT_PASS required}@eaop-c3-redis-reg:6379/2
+      REDIS_KEY_PREFIX: "eaop:ai:agent:"
+      MODEL_GATEWAY_URL: http://eaop-c3-m3-api:8095
+      ALLOW_MOCK_GATEWAY_FALLBACK: "false"
+      IAM_BASE_URL: http://eaop-c3-jwks-reg:8099
+      IAM_ISSUER: https://iam.eaop.internal
+      IAM_APP_CODE: eaop_iam
+      IAM_INTERNAL_SERVICE_KEY: ""
+      METRICS_ENABLED: "true"
+      TZ: UTC
+    ports:
+      - "127.0.0.1:18096:8096"
+    depends_on:
+      eaop-c3-pg-reg:
+        condition: service_healthy
+      eaop-c3-redis-reg:
+        condition: service_healthy
+      eaop-c3-jwks-reg:
+        condition: service_healthy
+      eaop-c3-m3-api:
+        condition: service_healthy
+    networks:
+      - eaop_c3_m3m4_reg_net
+    mem_limit: 512m
+    memswap_limit: 512m
+    cpus: 1.0
+    pids_limit: 256
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request, json; d=json.loads(urllib.request.urlopen('http://127.0.0.1:8096/health/ready', timeout=3).read()); assert d.get('status')=='ready'"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+
+networks:
+  eaop_c3_m3m4_reg_net:
+    name: eaop_c3_m3m4_reg_net
+    driver: bridge
+
+volumes:
+  eaop_c3_reg_pg_data:
+    name: eaop_c3_reg_pg_data
+  eaop_c3_reg_redis_data:
+    name: eaop_c3_reg_redis_data
