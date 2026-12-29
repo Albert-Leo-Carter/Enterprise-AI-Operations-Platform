@@ -15,7 +15,7 @@ from uuid import UUID, uuid4
 
 import jwt
 from argon2 import PasswordHasher
-from argon2.exceptions import VerifyMismatchError
+from argon2.exceptions import Argon2Error, VerifyMismatchError
 import redis as redis_lib
 
 from app.core.config import get_settings
@@ -92,9 +92,17 @@ def hash_password(plain_password: str) -> str:
 
 
 def verify_password(plain_password: str, password_hash: str) -> bool:
+    """Verify Argon2id hash in constant time; catch all malformed/sentinel hashes cleanly (RX-04)."""
     try:
         return _ph.verify(password_hash, plain_password)
     except VerifyMismatchError:
+        return False
+    except (Argon2Error, ValueError, TypeError):
+        # Perform a real Argon2id dummy verification to eliminate timing/500 oracle on IAM shadow accounts
+        try:
+            _ph.verify(_DUMMY_PASSWORD_HASH, plain_password or "")
+        except (Argon2Error, ValueError, TypeError):
+            pass
         return False
 
 
@@ -115,6 +123,7 @@ _redis_retry_after: float = 0.0
 _REVOKED_KEY_PREFIX = "rx:revoked:"
 _RATELIMIT_KEY_PREFIX = "rx:ratelimit:"
 _DIST_LOCK_PREFIX = "rx:lock:"
+_DIST_FENCE_PREFIX = "rx:fence:"
 _RELEASE_LOCK_LUA = """
 if redis.call('get', KEYS[1]) == ARGV[1] then
     return redis.call('del', KEYS[1])
@@ -122,8 +131,16 @@ else
     return 0
 end
 """
+_RENEW_LOCK_LUA = """
+if redis.call('get', KEYS[1]) == ARGV[1] then
+    return redis.call('expire', KEYS[1], tonumber(ARGV[2]))
+else
+    return 0
+end
+"""
 _local_locks_guard = threading.Lock()
 _local_locks: dict[str, tuple[str, float]] = {}
+_local_fences: dict[str, int] = {}
 
 
 def _get_redis_client():
@@ -163,11 +180,12 @@ def _reset_redis_circuit() -> None:
 
 
 def check_redis_health() -> bool:
-    """Directly verify Redis connectivity for readiness probes without stale cache."""
+    """Directly verify Redis connectivity for readiness probes without stale cache or socket leak (RX-07)."""
     settings = get_settings()
     url = settings.REDIS_URL
     if not url or not url.startswith(("redis://", "rediss://")):
         return False
+    client = None
     try:
         client = redis_lib.Redis.from_url(
             url,
@@ -178,51 +196,201 @@ def check_redis_health() -> bool:
         return bool(client.ping())
     except Exception:
         return False
+    finally:
+        if client is not None:
+            try:
+                client.close()
+            except Exception:
+                pass
 
 
-@contextmanager
-def acquire_distributed_lock(lock_key: str, *, ttl_seconds: int = 120):
-    """Non-blocking distributed lock backed by Redis SET NX EX (with thread-safe local fallback).
+class DistributedLockLease:
+    """Ownership-verified distributed lock lease (truthy when acquired, supports Lua renew & fencing)."""
 
-    Yields True if lock acquired, False if already held by another worker.
-    """
-    token = str(uuid4())
+    def __init__(
+        self,
+        *,
+        lock_key: str,
+        full_key: str,
+        token: str,
+        acquired: bool,
+        ttl_seconds: int,
+        fencing_token: int = 0,
+        redis_client: Any = None,
+    ) -> None:
+        self.lock_key = lock_key
+        self.full_key = full_key
+        self.token = token
+        self.acquired = acquired
+        self.ttl_seconds = max(int(ttl_seconds), 5)
+        self.fencing_token = fencing_token
+        self._redis = redis_client
+
+    def __bool__(self) -> bool:
+        return self.acquired
+
+    def renew(self, ttl_seconds: int | None = None) -> bool:
+        """Atomically renew lock TTL only if this worker still owns the lock token."""
+        if not self.acquired:
+            return False
+        ttl = max(int(ttl_seconds if ttl_seconds is not None else self.ttl_seconds), 5)
+        if self._redis is not None:
+            try:
+                ok = bool(self._redis.eval(_RENEW_LOCK_LUA, 1, self.full_key, self.token, str(ttl)))
+                if not ok:
+                    self.acquired = False
+                return ok
+            except Exception:
+                _reset_redis_circuit()
+                self.acquired = False
+                return False
+
+        now = time.monotonic()
+        with _local_locks_guard:
+            existing = _local_locks.get(self.full_key)
+            if existing is not None and existing[0] == self.token and existing[1] > now:
+                _local_locks[self.full_key] = (self.token, now + ttl)
+                return True
+            self.acquired = False
+            return False
+
+    def is_owned(self) -> bool:
+        """Verify without extending TTL that this worker still holds the distributed lock."""
+        if not self.acquired:
+            return False
+        if self._redis is not None:
+            try:
+                current = self._redis.get(self.full_key)
+                owned = current == self.token
+                if not owned:
+                    self.acquired = False
+                return owned
+            except Exception:
+                _reset_redis_circuit()
+                return False
+        now = time.monotonic()
+        with _local_locks_guard:
+            existing = _local_locks.get(self.full_key)
+            owned = existing is not None and existing[0] == self.token and existing[1] > now
+            if not owned:
+                self.acquired = False
+            return owned
+
+
+def is_distributed_lock_active(lock_key: str) -> tuple[bool, str | None]:
+    """Check whether a distributed lock is currently live in Redis (or local fallback) and return holder token."""
     full_key = f"{_DIST_LOCK_PREFIX}{lock_key}"
     r = _get_redis_client()
     if r is not None:
-        acquired = False
         try:
-            acquired = bool(r.set(full_key, token, nx=True, ex=max(int(ttl_seconds), 5)))
+            holder = r.get(full_key)
+            if holder is not None:
+                return True, str(holder)
+            return False, None
+        except Exception:
+            _reset_redis_circuit()
+
+    now = time.monotonic()
+    with _local_locks_guard:
+        existing = _local_locks.get(full_key)
+        if existing is not None and existing[1] > now:
+            return True, existing[0]
+        if existing is not None:
+            _local_locks.pop(full_key, None)
+    return False, None
+
+
+def _next_fencing_token(lock_key: str, r: Any) -> int:
+    fence_key = f"{_DIST_FENCE_PREFIX}{lock_key}"
+    if r is not None:
+        try:
+            return int(r.incr(fence_key))
+        except Exception:
+            _reset_redis_circuit()
+    with _local_locks_guard:
+        nxt = _local_fences.get(fence_key, 0) + 1
+        _local_fences[fence_key] = nxt
+        return nxt
+
+
+@contextmanager
+def acquire_distributed_lock_lease(lock_key: str, *, ttl_seconds: int = 120):
+    """Non-blocking distributed lock backed by Redis SET NX EX + monotonic fencing token + Lua release.
+
+    Yields a truthy/falsy DistributedLockLease with Lua renew(), is_owned(), token, and fencing_token.
+    """
+    token = str(uuid4())
+    full_key = f"{_DIST_LOCK_PREFIX}{lock_key}"
+    ttl = max(int(ttl_seconds), 5)
+    r = _get_redis_client()
+    if r is not None:
+        acquired = False
+        fencing = 0
+        try:
+            acquired = bool(r.set(full_key, token, nx=True, ex=ttl))
+            if acquired:
+                fencing = _next_fencing_token(lock_key, r)
         except Exception:
             _reset_redis_circuit()
             r = None
         if r is not None:
+            lease = DistributedLockLease(
+                lock_key=lock_key,
+                full_key=full_key,
+                token=token,
+                acquired=acquired,
+                ttl_seconds=ttl,
+                fencing_token=fencing,
+                redis_client=r,
+            )
             try:
-                yield acquired
+                yield lease
             finally:
                 if acquired:
                     try:
                         r.eval(_RELEASE_LOCK_LUA, 1, full_key, token)
                     except Exception:
                         _reset_redis_circuit()
+                    lease.acquired = False
             return
 
     # Local in-process fallback (dev/SQLite or offline Redis)
     now = time.monotonic()
     acquired = False
+    fencing = 0
     with _local_locks_guard:
         existing = _local_locks.get(full_key)
         if existing is None or existing[1] <= now:
-            _local_locks[full_key] = (token, now + max(int(ttl_seconds), 5))
+            _local_locks[full_key] = (token, now + ttl)
             acquired = True
+            fence_key = f"{_DIST_FENCE_PREFIX}{lock_key}"
+            fencing = _local_fences.get(fence_key, 0) + 1
+            _local_fences[fence_key] = fencing
+    lease = DistributedLockLease(
+        lock_key=lock_key,
+        full_key=full_key,
+        token=token,
+        acquired=acquired,
+        ttl_seconds=ttl,
+        fencing_token=fencing,
+        redis_client=None,
+    )
     try:
-        yield acquired
+        yield lease
     finally:
         if acquired:
             with _local_locks_guard:
                 current = _local_locks.get(full_key)
                 if current is not None and current[0] == token:
                     _local_locks.pop(full_key, None)
+            lease.acquired = False
+
+
+@contextmanager
+def acquire_distributed_lock(lock_key: str, *, ttl_seconds: int = 120):
+    """Backward-compatible boolean distributed lock wrapper over `acquire_distributed_lock_lease`."""
+    with acquire_distributed_lock_lease(lock_key, ttl_seconds=ttl_seconds) as lease:
+        yield bool(lease.acquired)
 
 
 def _prune_revoked_locked(now_ts: int) -> None:
@@ -353,6 +521,9 @@ class LoginRateLimiter:
     def clear_all(self) -> None:
         with self._lock:
             self._failures.clear()
+        if self is login_rate_limiter:
+            with account_login_rate_limiter._lock:
+                account_login_rate_limiter._failures.clear()
         r = _get_redis_client()
         if r is not None:
             try:
@@ -364,6 +535,8 @@ class LoginRateLimiter:
 
 
 login_rate_limiter = LoginRateLimiter(max_attempts=5, window_seconds=300)
+# IP-independent account lockout guard against rotating X-Forwarded-For / distributed brute force (RX-03)
+account_login_rate_limiter = LoginRateLimiter(max_attempts=15, window_seconds=300)
 
 
 def create_access_token(

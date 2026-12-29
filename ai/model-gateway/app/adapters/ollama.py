@@ -77,6 +77,7 @@ class OllamaAdapter(ProviderAdapter):
             data={"request_id": req.request_id, "model": cfg.model_name, "provider": self.provider_type},
         )
         usage = TokenUsage()
+        saw_upstream_usage = False
         finish_reason = "stop"
         total_chars = 0
         try:
@@ -105,20 +106,23 @@ class OllamaAdapter(ProviderAdapter):
                                 input_tokens=int(chunk.get("prompt_eval_count", 0) or 0),
                                 output_tokens=int(chunk.get("eval_count", 0) or 0),
                             )
+                            if usage.input_tokens > 0 or usage.output_tokens > 0:
+                                saw_upstream_usage = True
                             break
         except Exception as exc:
             raise classify_transport_error(exc, provider_type=self.provider_type) from exc
 
-        yield UnifiedStreamEvent(
-            event="usage",
-            data={
-                "request_id": req.request_id,
-                "input_tokens": usage.input_tokens,
-                "output_tokens": usage.output_tokens,
-                "cached_tokens": 0,
-                "total_tokens": usage.total_tokens,
-            },
-        )
+        if saw_upstream_usage:
+            yield UnifiedStreamEvent(
+                event="usage",
+                data={
+                    "request_id": req.request_id,
+                    "input_tokens": usage.input_tokens,
+                    "output_tokens": usage.output_tokens,
+                    "cached_tokens": 0,
+                    "total_tokens": usage.total_tokens,
+                },
+            )
         yield UnifiedStreamEvent(
             event="message_complete",
             data={

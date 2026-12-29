@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import UUID
 
@@ -228,6 +228,9 @@ async def revoke_provider_key(
     return key_row
 
 
+_KEY_LAST_USED_THROTTLE_SECONDS = 60
+
+
 async def decrypt_active_provider_key(
     session: AsyncSession,
     *,
@@ -237,7 +240,9 @@ async def decrypt_active_provider_key(
     request_id: str,
     allow_missing_for_local: bool = False,
     vault: KeyVault | None = None,
+    commit: bool = True,
 ) -> str:
+    """Decrypt active provider key in a short transaction and release DB row locks immediately (MGW-01)."""
     await apply_async_ai_rls_context(session, tenant_id)
     key_row = await session.scalar(
         select(AIProviderAPIKey)
@@ -250,12 +255,19 @@ async def decrypt_active_provider_key(
         .limit(1)
     )
     if not key_row:
+        if commit and session.in_transaction():
+            await session.commit()
         if allow_missing_for_local:
             return ""
         raise NotFoundError("No ACTIVE API key configured for this model provider")
     kv = vault or KeyVault()
     secret = kv.decrypt(key_row.encrypted_secret)
-    key_row.last_used_at = datetime.now(timezone.utc)
+    now = datetime.now(timezone.utc)
+    prev_used = key_row.last_used_at
+    if prev_used is not None and prev_used.tzinfo is None:
+        prev_used = prev_used.replace(tzinfo=timezone.utc)
+    if prev_used is None or (now - prev_used) >= timedelta(seconds=_KEY_LAST_USED_THROTTLE_SECONDS):
+        key_row.last_used_at = now
     session.add(
         AIKeyAccessAudit(
             tenant_id=tenant_id,
@@ -267,7 +279,10 @@ async def decrypt_active_provider_key(
             detail=f"version={key_row.key_version}",
         )
     )
-    await session.flush()
+    if commit:
+        await session.commit()
+    else:
+        await session.flush()
     return secret
 
 
@@ -551,27 +566,38 @@ async def run_provider_health_check(
     if not provider:
         raise NotFoundError("Model provider not found")
 
+    provider_type = provider.provider_type
+    provider_base_url = provider.base_url
+    provider_headers = dict(provider.default_headers or {})
+    provider_code = provider.code
     api_key = await decrypt_active_provider_key(
         session,
         tenant_id=tenant_id,
         provider_id=provider_id,
         actor_user_id=actor_user_id,
         request_id="health-check",
-        allow_missing_for_local=provider.provider_type in ("mock", "ollama", "vllm"),
+        allow_missing_for_local=provider_type in ("mock", "ollama", "vllm"),
         vault=vault,
+        commit=True,
     )
-    adapter = get_provider_adapter(provider.provider_type)
+    adapter = get_provider_adapter(provider_type)
     result = await adapter.health_check(
         ProviderConnectionConfig(
-            provider_type=provider.provider_type,
-            endpoint=provider.base_url,
+            provider_type=provider_type,
+            endpoint=provider_base_url,
             model_name="health-probe",
             api_key=api_key,
-            default_headers=provider.default_headers or {},
+            default_headers=provider_headers,
             connect_timeout=5.0,
             read_timeout=10.0,
         )
     )
+    await apply_async_ai_rls_context(session, tenant_id)
+    provider = await session.scalar(
+        select(AIModelProvider).where(AIModelProvider.tenant_id == tenant_id, AIModelProvider.id == provider_id)
+    )
+    if not provider:
+        raise NotFoundError("Model provider not found")
     provider.health_status = result.status
     provider.last_health_check_at = datetime.now(timezone.utc)
     provider.last_health_message = result.message[:500]
@@ -590,7 +616,7 @@ async def run_provider_health_check(
     await session.commit()
     return {
         "provider_id": str(provider.id),
-        "provider_code": provider.code,
+        "provider_code": provider_code,
         "healthy": result.healthy,
         "status": result.status,
         "latency_ms": result.latency_ms,

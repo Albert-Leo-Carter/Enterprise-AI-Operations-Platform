@@ -539,7 +539,7 @@ async def load_live_user_authz(
 
     active_role_ids: list[UUID] = []
     roles_set: set[str] = set()
-    role_scopes: list[dict[str, Any]] = []
+    active_bindings: list[tuple[IAMUserRole, IAMRole, str | None]] = []
     for ur, role, org_path in binding_rows:
         if ur.expires_at is not None:
             exp = ur.expires_at
@@ -549,19 +549,13 @@ async def load_live_user_authz(
                 continue
         active_role_ids.append(role.id)
         roles_set.add(role.code)
-        role_scopes.append(
-            {
-                "role_code": role.code,
-                "data_scope": ur.data_scope,
-                "org_unit_id": str(ur.org_unit_id) if ur.org_unit_id else None,
-                "org_path": org_path,
-            }
-        )
+        active_bindings.append((ur, role, org_path))
 
     perms_set: set[str] = set()
+    role_perms_map: dict[UUID, set[str]] = {}
     if active_role_ids:
         perm_stmt = (
-            select(IAMPermission.code, IAMApplication.app_code)
+            select(IAMRolePermission.role_id, IAMPermission.code, IAMApplication.app_code)
             .join(IAMRolePermission, IAMRolePermission.permission_id == IAMPermission.id)
             .join(IAMApplication, IAMApplication.id == IAMPermission.app_id)
             .join(
@@ -579,8 +573,22 @@ async def load_live_user_authz(
         )
         if app_code:
             perm_stmt = perm_stmt.where(IAMApplication.app_code == app_code.lower())
-        for pcode, _ in (await session.execute(perm_stmt)).all():
+        for rid, pcode, _ in (await session.execute(perm_stmt)).all():
             perms_set.add(pcode)
+            role_perms_map.setdefault(rid, set()).add(pcode)
+
+    role_scopes: list[dict[str, Any]] = []
+    for ur, role, org_path in active_bindings:
+        role_scopes.append(
+            {
+                "role_code": role.code,
+                "data_scope": ur.data_scope,
+                "org_unit_id": str(ur.org_unit_id) if ur.org_unit_id else None,
+                "org_path": org_path,
+                "expires_at": ur.expires_at.isoformat() if ur.expires_at else None,
+                "permissions": sorted(role_perms_map.get(role.id, ())),
+            }
+        )
 
     roles_list = sorted(roles_set)
     perms_list = sorted(perms_set)
@@ -719,7 +727,13 @@ async def resolve_effective_authz_for_service(
                     roles=["GROUP_HQ_SUPERVISORY_VIEW"],
                     permissions=sup_perms,
                     pver=compute_permissions_version(sup_perms),
-                    role_scopes=[{"role_code": "GROUP_HQ_SUPERVISORY_VIEW", "data_scope": "ALL_TENANT"}],
+                    role_scopes=[
+                        {
+                            "role_code": "GROUP_HQ_SUPERVISORY_VIEW",
+                            "data_scope": "ALL_TENANT",
+                            "permissions": sup_perms,
+                        }
+                    ],
                 )
 
     raise ForbiddenError("User does not have active authorization in target tenant")
@@ -745,8 +759,20 @@ async def check_internal_authz(
             roles=eff.roles,
         )
 
+    # IAM-03: Restrict org-tree data-scope evaluation strictly to role bindings that ACTUALLY grant
+    # `payload.permission`. Prevents an ALL_TENANT read-only role from broadening an ORG_ONLY approval role.
+    matching_role_scopes = [
+        rs for rs in eff.role_scopes if payload.permission in (rs.get("permissions") or ())
+    ]
+    if not matching_role_scopes:
+        return InternalAuthzCheckResponse(
+            allowed=False,
+            reason=f"No active role binding grants required permission: {payload.permission}",
+            roles=eff.roles,
+        )
+
     scope_ok = evaluate_data_scope(
-        role_scopes=eff.role_scopes,
+        role_scopes=matching_role_scopes,
         user_id=payload.user_id,
         user_primary_org_path=eff.primary_org_path,
         target_org_path=payload.target_org_path,
@@ -757,12 +783,12 @@ async def check_internal_authz(
             allowed=False,
             reason="Target resource falls outside user's authorized organization data scope",
             roles=eff.roles,
-            data_scopes=[rs.get("data_scope", "") for rs in eff.role_scopes],
+            data_scopes=[rs.get("data_scope", "") for rs in matching_role_scopes],
         )
 
     return InternalAuthzCheckResponse(
         allowed=True,
         reason="allowed",
         roles=eff.roles,
-        data_scopes=[rs.get("data_scope", "") for rs in eff.role_scopes],
+        data_scopes=[rs.get("data_scope", "") for rs in matching_role_scopes],
     )

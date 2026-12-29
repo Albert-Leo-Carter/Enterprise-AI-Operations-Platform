@@ -22,12 +22,15 @@ def get_engine() -> AsyncEngine:
     global _engine
     if _engine is None:
         settings = get_settings()
-        connect_args = {"check_same_thread": False} if settings.DATABASE_URL.startswith("sqlite") else {}
+        is_sqlite = settings.DATABASE_URL.startswith("sqlite")
+        connect_args = {"check_same_thread": False} if is_sqlite else {}
+        pool_kwargs = {} if is_sqlite else {"pool_size": 10, "max_overflow": 10, "pool_timeout": 5.0, "pool_recycle": 1800}
         _engine = create_async_engine(
             settings.DATABASE_URL,
             echo=settings.DEBUG,
             pool_pre_ping=True,
             connect_args=connect_args,
+            **pool_kwargs,
         )
     return _engine
 

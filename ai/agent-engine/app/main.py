@@ -5,12 +5,11 @@ from __future__ import annotations
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
-from sqlalchemy import text
 
 from app.api.v1.router import api_router
 from app.core.config import get_settings
-from app.core.db import get_engine
 from app.core.errors import AgentEngineError
+from app.core.health import evaluate_readiness
 from app.core.security import redact_sensitive_text
 from app.middleware.request_guard import RequestGuardMiddleware
 from app.telemetry.metrics import render_prometheus_metrics
@@ -50,20 +49,9 @@ def create_app() -> FastAPI:
         return {"status": "alive", "service": settings.APP_NAME}
 
     @app.get("/health/ready", tags=["Health"])
-    async def health_ready() -> dict[str, str]:
-        db_status = "ok"
-        try:
-            async with get_engine().connect() as conn:
-                await conn.execute(text("SELECT 1"))
-        except Exception:
-            db_status = "error"
-        return {
-            "status": "ready" if db_status == "ok" else "degraded",
-            "service": settings.APP_NAME,
-            "database": db_status,
-            "redis": "configured" if settings.REDIS_URL else "in_memory_fallback",
-            "model_gateway": settings.MODEL_GATEWAY_URL,
-        }
+    async def health_ready() -> JSONResponse:
+        status_code, payload = await evaluate_readiness(get_settings())
+        return JSONResponse(status_code=status_code, content=payload)
 
     if settings.METRICS_ENABLED:
         @app.get("/metrics", include_in_schema=False)

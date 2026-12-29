@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-import ipaddress
+import hashlib
+import json
 import re
+from collections.abc import Callable
 from typing import Any
-from urllib.parse import urlparse
 
 from app.core.config import get_settings
 from app.core.errors import AgentErrorCode, ValidationAgentError
+from app.core.platform_bridge import SSRFBlockedError, shared_validate_endpoint_url
 
 _SECRET_RE = re.compile(
     r"(sk-[A-Za-z0-9_\-]{8,}|AIza[A-Za-z0-9_\-]{12,}|Bearer\s+[A-Za-z0-9\.\-_]{16,}|eyJ[A-Za-z0-9_\-]{12,}\.[A-Za-z0-9_\-]{12,}\.[A-Za-z0-9_\-]{12,})",
@@ -73,33 +75,28 @@ def assert_no_secrets_in_prompt(prompt: str) -> None:
         )
 
 
-def validate_tool_endpoint(url: str) -> str:
-    """Zero-trust SSRF guard for INTERNAL_REST and MCP tool URLs."""
-    clean = (url or "").strip()
-    parsed = urlparse(clean)
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-        raise ValidationAgentError("Tool endpoint must be a valid http:// or https:// URL", code=AgentErrorCode.SSRF_BLOCKED)
+def canonical_tool_args_sha256(args: dict[str, Any] | None) -> str:
+    """Compute a canonical SHA-256 digest of tool arguments for HITL approval binding (M4-01/M4-04)."""
+    canonical = json.dumps(args or {}, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
-    host = parsed.hostname.lower()
-    if host in _BLOCKED_METADATA_HOSTS:
-        raise ValidationAgentError(f"Tool endpoint host '{host}' blocked by SSRF policy", code=AgentErrorCode.SSRF_BLOCKED)
 
+def validate_tool_endpoint(
+    url: str,
+    *,
+    resolve_dns: bool = True,
+    resolver: Callable[..., list[tuple]] | None = None,
+) -> str:
+    """Zero-trust SSRF guard for INTERNAL_REST and MCP tool URLs delegating to `eaop_platform_core.ssrf` (M4-02)."""
     settings = get_settings()
-    if host in settings.allowed_internal_tool_hosts:
-        return clean.rstrip("/")
-
     try:
-        ip = ipaddress.ip_address(host)
-        if ip.is_link_local or ip.is_multicast or ip.is_unspecified or ip.is_private or ip.is_loopback:
-            raise ValidationAgentError(
-                f"Private/loopback tool endpoint '{host}' requires explicit registration in ALLOWED_INTERNAL_TOOL_HOSTS",
-                code=AgentErrorCode.SSRF_BLOCKED,
-            )
-    except ValueError:
-        if host.endswith(".internal") or host == "localhost":
-            raise ValidationAgentError(
-                f"Internal tool host '{host}' requires explicit registration in ALLOWED_INTERNAL_TOOL_HOSTS",
-                code=AgentErrorCode.SSRF_BLOCKED,
-            )
-
-    return clean.rstrip("/")
+        clean_url, _ = shared_validate_endpoint_url(
+            url,
+            allowed_hosts=settings.allowed_internal_tool_hosts,
+            allow_mock=False,
+            resolve_dns=resolve_dns,
+            resolver=resolver,
+        )
+    except SSRFBlockedError as exc:
+        raise ValidationAgentError(str(exc), code=AgentErrorCode.SSRF_BLOCKED) from exc
+    return clean_url

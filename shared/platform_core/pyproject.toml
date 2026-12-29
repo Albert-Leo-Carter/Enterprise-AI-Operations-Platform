@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "eaop-platform-core"
+version = "0.1.0"
+description = "EAOP group-wide shared security & reliability primitives (SSRF, PG16 RLS, PII redaction, readiness)."
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.setuptools.packages.find]
+include = ["eaop_platform_core*"]

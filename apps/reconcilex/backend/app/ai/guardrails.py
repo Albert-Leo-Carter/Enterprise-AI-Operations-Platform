@@ -99,6 +99,14 @@ def run_policy_guardrail_check(
         return False, errors, []
 
     if low_confidence:
+        # Preserve deterministic high-risk / L2 dual-approval floor even on low-confidence fallback (RX2-05)
+        escalate_req = evaluate_approval_requirements(
+            action_type="ESCALATE_MANUAL_INVESTIGATION",
+            abs_diff_amount=diff_abs,
+            tenant_policy=approval_policy,
+        )
+        floor_risk = "HIGH" if escalate_req.risk_level == "HIGH" else "MEDIUM"
+        floor_levels = max(1, escalate_req.required_approval_levels)
         return (
             True,
             ["LOW_CONFIDENCE_ESCALATED"],
@@ -107,8 +115,8 @@ def run_policy_guardrail_check(
                     "action_type": "ESCALATE_MANUAL_INVESTIGATION",
                     "adjustment_amount": "0.0000",
                     "rationale": "AI 归因置信度低于 0.65，系统护栏已自动降级为人工深度排查。",
-                    "risk_level": "MEDIUM",
-                    "required_approval_levels": 1,
+                    "risk_level": floor_risk,
+                    "required_approval_levels": floor_levels,
                 }
             ],
         )

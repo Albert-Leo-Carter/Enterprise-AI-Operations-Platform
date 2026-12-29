@@ -160,7 +160,9 @@
               :content="
                 isSelfRequested(row)
                   ? 'SoD 职责分离限制：申请人不能审批自己提交的变更单（后端亦返回 409 拦截）'
-                  : '执行集团审批决策'
+                  : isSelfTarget(row)
+                    ? 'SoD 职责分离限制：审批人不能审批针对本人账号的变更单（后端亦返回 409 拦截）'
+                    : '执行集团审批决策'
               "
               placement="top"
             >
@@ -169,7 +171,7 @@
                   link
                   type="success"
                   size="small"
-                  :disabled="isSelfRequested(row)"
+                  :disabled="isSelfRequested(row) || isSelfTarget(row)"
                   @click="openReviewDialog(row)"
                 >
                   审批处理
@@ -487,20 +489,25 @@ const roleCodeOptions = computed(() => {
     list.push({ code: r.code, name: r.name })
   }
   const commonDefaults = [
-    { code: 'GROUP_ADMIN', name: '集团管理员' },
     { code: 'GROUP_HR_APPROVER', name: '集团人事审批官' },
-    { code: 'TENANT_ADMIN', name: '子公司租户管理员' },
-    { code: 'SUBSIDIARY_LIAISON', name: '子公司集团对接人' },
-    { code: 'SUBSIDIARY_USER', name: '子公司普通员工' },
+    { code: 'GROUP_AUDITOR', name: '集团内控审计官' },
+    { code: 'SUBSIDIARY_HR_LIAISON', name: '子公司人事对接专员' },
+    { code: 'FINANCE_APPROVER', name: '财务复核审批员' },
+    { code: 'RECON_OPERATOR', name: '对账经办专员' },
   ]
+  const restrictedAdminCodes = new Set(['PLATFORM_SUPER_ADMIN', 'GROUP_ADMIN', 'TENANT_ADMIN'])
   for (const d of commonDefaults) {
     if (!seen.has(d.code)) list.push(d)
   }
-  return list
+  return list.filter((item) => !restrictedAdminCodes.has(item.code))
 })
 
 function isSelfRequested(row: PersonnelChangeSummary): boolean {
   return Boolean(auth.profile?.user_id && row.requested_by === auth.profile.user_id)
+}
+
+function isSelfTarget(row: PersonnelChangeSummary): boolean {
+  return Boolean(auth.profile?.user_id && row.target_user_id === auth.profile.user_id)
 }
 
 function statusTag(status: string): 'warning' | 'success' | 'danger' | 'info' {

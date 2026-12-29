@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import String, case, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.rls import apply_async_ai_rls_context
@@ -16,109 +15,211 @@ from app.routing.circuit_breaker import get_circuit_breaker
 from app.services.pricing_service import ZERO_COST, quantize_cost
 
 
+def _date_bucket_exprs(session: AsyncSession):
+    dialect_name = getattr(getattr(session, "bind", None), "dialect", None)
+    dname = getattr(dialect_name, "name", "") if dialect_name is not None else ""
+    if dname == "postgresql":
+        utc_ts = AIModelCallLog.created_at.op("AT TIME ZONE")("UTC")
+        return func.to_char(utc_ts, "YYYY-MM-DD"), func.to_char(utc_ts, "YYYY-MM")
+    return (
+        func.substr(cast(AIModelCallLog.created_at, String), 1, 10),
+        func.substr(cast(AIModelCallLog.created_at, String), 1, 7),
+    )
+
+
 async def get_usage_and_cost_analytics(
     session: AsyncSession,
     *,
     tenant_id: UUID,
     days: int = 30,
 ) -> dict[str, object]:
-    """Aggregate Token, multi-currency Decimal costs, failure rates, and trends.
+    """Aggregate Token, multi-currency Decimal costs, failure rates, and trends via SQL GROUP BY (MGW-08).
 
     NEVER sums amounts across different currencies (USD, CNY, EUR, etc.).
     """
     await apply_async_ai_rls_context(session, tenant_id)
     since = datetime.now(timezone.utc) - timedelta(days=max(1, min(days, 365)))
-    rows = (
-        await session.scalars(
-            select(AIModelCallLog)
-            .where(AIModelCallLog.tenant_id == tenant_id, AIModelCallLog.created_at >= since)
-            .order_by(AIModelCallLog.created_at.asc())
-        )
-    ).all()
+    base_filter = (AIModelCallLog.tenant_id == tenant_id, AIModelCallLog.created_at >= since)
+    failed_case = case((AIModelCallLog.status == "FAILED", 1), else_=0)
+    fallback_case = case((AIModelCallLog.fallback_used.is_(True), 1), else_=0)
+    curr_expr = func.upper(func.coalesce(AIModelCallLog.currency, "USD"))
 
-    total_calls = len(rows)
-    failed_calls = sum(1 for r in rows if r.status == "FAILED")
-    fallback_calls = sum(1 for r in rows if r.fallback_used)
-    total_input = sum(r.input_tokens for r in rows)
-    total_output = sum(r.output_tokens for r in rows)
-    total_cached = sum(r.cached_tokens for r in rows)
-    total_tokens = sum(r.total_tokens for r in rows)
-    avg_duration_ms = int(round(sum(r.request_duration for r in rows) / total_calls)) if total_calls else 0
+    # 1. Global summary (single SQL aggregation query)
+    summary_row = (
+        await session.execute(
+            select(
+                func.count(AIModelCallLog.id),
+                func.coalesce(func.sum(failed_case), 0),
+                func.coalesce(func.sum(fallback_case), 0),
+                func.coalesce(func.sum(AIModelCallLog.input_tokens), 0),
+                func.coalesce(func.sum(AIModelCallLog.output_tokens), 0),
+                func.coalesce(func.sum(AIModelCallLog.cached_tokens), 0),
+                func.coalesce(func.sum(AIModelCallLog.total_tokens), 0),
+                func.coalesce(func.sum(AIModelCallLog.request_duration), 0),
+            ).where(*base_filter)
+        )
+    ).one()
+
+    total_calls = int(summary_row[0] or 0)
+    failed_calls = int(summary_row[1] or 0)
+    fallback_calls = int(summary_row[2] or 0)
+    total_input = int(summary_row[3] or 0)
+    total_output = int(summary_row[4] or 0)
+    total_cached = int(summary_row[5] or 0)
+    total_tokens = int(summary_row[6] or 0)
+    total_duration = int(summary_row[7] or 0)
+    avg_duration_ms = int(round(total_duration / total_calls)) if total_calls else 0
     failure_rate = round((failed_calls / total_calls) * 100.0, 2) if total_calls else 0.0
 
-    # Strictly grouped by currency (NEVER add USD + CNY!)
-    costs_by_currency: dict[str, Decimal] = defaultdict(lambda: ZERO_COST)
-    by_model: dict[tuple[str, str], dict[str, object]] = {}
-    by_user: dict[tuple[str, str], dict[str, object]] = {}
-    by_app: dict[tuple[str, str], dict[str, object]] = {}
-    daily_tokens: dict[str, dict[str, int]] = defaultdict(lambda: {"calls": 0, "input_tokens": 0, "output_tokens": 0, "failed": 0})
-    daily_costs: dict[tuple[str, str], Decimal] = defaultdict(lambda: ZERO_COST)
-    monthly_costs: dict[tuple[str, str], Decimal] = defaultdict(lambda: ZERO_COST)
+    # 2. Costs strictly grouped by currency
+    curr_rows = (
+        await session.execute(
+            select(curr_expr.label("curr"), func.coalesce(func.sum(AIModelCallLog.total_cost), 0))
+            .where(*base_filter)
+            .group_by(curr_expr)
+            .order_by(curr_expr.asc())
+        )
+    ).all()
+    costs_by_currency = {
+        str(c): f"{quantize_cost(Decimal(str(amt or '0'))):.6f}" for c, amt in curr_rows
+    }
 
-    for r in rows:
-        curr = (r.currency or "USD").upper()
-        cost_dec = Decimal(str(r.total_cost or "0"))
-        costs_by_currency[curr] = quantize_cost(costs_by_currency[curr] + cost_dec)
-
-        day_key = r.created_at.strftime("%Y-%m-%d")
-        month_key = r.created_at.strftime("%Y-%m")
-        daily_tokens[day_key]["calls"] += 1
-        daily_tokens[day_key]["input_tokens"] += r.input_tokens
-        daily_tokens[day_key]["output_tokens"] += r.output_tokens
-        if r.status == "FAILED":
-            daily_tokens[day_key]["failed"] += 1
-        daily_costs[(day_key, curr)] = quantize_cost(daily_costs[(day_key, curr)] + cost_dec)
-        monthly_costs[(month_key, curr)] = quantize_cost(monthly_costs[(month_key, curr)] + cost_dec)
-
-        m_key = (r.model_name or "unknown", curr)
-        if m_key not in by_model:
-            by_model[m_key] = {
-                "model_name": m_key[0],
-                "currency": curr,
-                "calls": 0,
-                "failed": 0,
-                "input_tokens": 0,
-                "output_tokens": 0,
-                "total_tokens": 0,
-                "total_cost": ZERO_COST,
-                "duration_sum": 0,
-            }
-        bm = by_model[m_key]
-        bm["calls"] = int(bm["calls"]) + 1
-        bm["failed"] = int(bm["failed"]) + (1 if r.status == "FAILED" else 0)
-        bm["input_tokens"] = int(bm["input_tokens"]) + r.input_tokens
-        bm["output_tokens"] = int(bm["output_tokens"]) + r.output_tokens
-        bm["total_tokens"] = int(bm["total_tokens"]) + r.total_tokens
-        bm["total_cost"] = quantize_cost(Decimal(str(bm["total_cost"])) + cost_dec)
-        bm["duration_sum"] = int(bm["duration_sum"]) + r.request_duration
-
-        u_key = (str(r.user_id), curr)
-        if u_key not in by_user:
-            by_user[u_key] = {"user_id": u_key[0], "currency": curr, "calls": 0, "total_tokens": 0, "total_cost": ZERO_COST}
-        by_user[u_key]["calls"] = int(by_user[u_key]["calls"]) + 1
-        by_user[u_key]["total_tokens"] = int(by_user[u_key]["total_tokens"]) + r.total_tokens
-        by_user[u_key]["total_cost"] = quantize_cost(Decimal(str(by_user[u_key]["total_cost"])) + cost_dec)
-
-        a_key = (r.application_id or "unknown", curr)
-        if a_key not in by_app:
-            by_app[a_key] = {"application_id": a_key[0], "currency": curr, "calls": 0, "total_tokens": 0, "total_cost": ZERO_COST}
-        by_app[a_key]["calls"] = int(by_app[a_key]["calls"]) + 1
-        by_app[a_key]["total_tokens"] = int(by_app[a_key]["total_tokens"]) + r.total_tokens
-        by_app[a_key]["total_cost"] = quantize_cost(Decimal(str(by_app[a_key]["total_cost"])) + cost_dec)
-
+    # 3. By model + currency
+    model_name_expr = func.coalesce(AIModelCallLog.model_name, "unknown")
+    model_agg = (
+        await session.execute(
+            select(
+                model_name_expr,
+                curr_expr,
+                func.count(AIModelCallLog.id),
+                func.coalesce(func.sum(failed_case), 0),
+                func.coalesce(func.sum(AIModelCallLog.input_tokens), 0),
+                func.coalesce(func.sum(AIModelCallLog.output_tokens), 0),
+                func.coalesce(func.sum(AIModelCallLog.total_tokens), 0),
+                func.coalesce(func.sum(AIModelCallLog.total_cost), 0),
+                func.coalesce(func.sum(AIModelCallLog.request_duration), 0),
+            )
+            .where(*base_filter)
+            .group_by(model_name_expr, curr_expr)
+        )
+    ).all()
     model_rows = [
         {
-            "model_name": v["model_name"],
-            "currency": v["currency"],
-            "calls": v["calls"],
-            "failed": v["failed"],
-            "input_tokens": v["input_tokens"],
-            "output_tokens": v["output_tokens"],
-            "total_tokens": v["total_tokens"],
-            "total_cost": f"{v['total_cost']:.6f}",
-            "avg_latency_ms": int(round(int(v["duration_sum"]) / max(1, int(v["calls"])))),
+            "model_name": str(mname),
+            "currency": str(curr),
+            "calls": int(cnt or 0),
+            "failed": int(fcnt or 0),
+            "input_tokens": int(in_tok or 0),
+            "output_tokens": int(out_tok or 0),
+            "total_tokens": int(tot_tok or 0),
+            "total_cost": f"{quantize_cost(Decimal(str(cost_sum or '0'))):.6f}",
+            "avg_latency_ms": int(round(int(dur_sum or 0) / max(1, int(cnt or 0)))),
         }
-        for v in by_model.values()
+        for mname, curr, cnt, fcnt, in_tok, out_tok, tot_tok, cost_sum, dur_sum in model_agg
+    ]
+
+    # 4. By user + currency
+    user_agg = (
+        await session.execute(
+            select(
+                AIModelCallLog.user_id,
+                curr_expr,
+                func.count(AIModelCallLog.id),
+                func.coalesce(func.sum(AIModelCallLog.total_tokens), 0),
+                func.coalesce(func.sum(AIModelCallLog.total_cost), 0),
+            )
+            .where(*base_filter)
+            .group_by(AIModelCallLog.user_id, curr_expr)
+        )
+    ).all()
+    by_user = [
+        {
+            "user_id": str(uid),
+            "currency": str(curr),
+            "calls": int(cnt or 0),
+            "total_tokens": int(tot_tok or 0),
+            "total_cost": f"{quantize_cost(Decimal(str(cost_sum or '0'))):.6f}",
+        }
+        for uid, curr, cnt, tot_tok, cost_sum in user_agg
+    ]
+
+    # 5. By application + currency
+    app_expr = func.coalesce(AIModelCallLog.application_id, "unknown")
+    app_agg = (
+        await session.execute(
+            select(
+                app_expr,
+                curr_expr,
+                func.count(AIModelCallLog.id),
+                func.coalesce(func.sum(AIModelCallLog.total_tokens), 0),
+                func.coalesce(func.sum(AIModelCallLog.total_cost), 0),
+            )
+            .where(*base_filter)
+            .group_by(app_expr, curr_expr)
+        )
+    ).all()
+    by_app = [
+        {
+            "application_id": str(app_id),
+            "currency": str(curr),
+            "calls": int(cnt or 0),
+            "total_tokens": int(tot_tok or 0),
+            "total_cost": f"{quantize_cost(Decimal(str(cost_sum or '0'))):.6f}",
+        }
+        for app_id, curr, cnt, tot_tok, cost_sum in app_agg
+    ]
+
+    # 6. Daily token trend & daily/monthly costs by currency
+    day_expr, month_expr = _date_bucket_exprs(session)
+    daily_tok_agg = (
+        await session.execute(
+            select(
+                day_expr,
+                func.count(AIModelCallLog.id),
+                func.coalesce(func.sum(AIModelCallLog.input_tokens), 0),
+                func.coalesce(func.sum(AIModelCallLog.output_tokens), 0),
+                func.coalesce(func.sum(failed_case), 0),
+            )
+            .where(*base_filter)
+            .group_by(day_expr)
+            .order_by(day_expr.asc())
+        )
+    ).all()
+    daily_token_trend = [
+        {
+            "date": str(d),
+            "calls": int(cnt or 0),
+            "input_tokens": int(in_tok or 0),
+            "output_tokens": int(out_tok or 0),
+            "failed": int(fcnt or 0),
+        }
+        for d, cnt, in_tok, out_tok, fcnt in daily_tok_agg
+    ]
+
+    daily_cost_agg = (
+        await session.execute(
+            select(day_expr, curr_expr, func.coalesce(func.sum(AIModelCallLog.total_cost), 0))
+            .where(*base_filter)
+            .group_by(day_expr, curr_expr)
+            .order_by(day_expr.asc(), curr_expr.asc())
+        )
+    ).all()
+    daily_costs_by_currency = [
+        {"date": str(d), "currency": str(c), "total_cost": f"{quantize_cost(Decimal(str(amt or '0'))):.6f}"}
+        for d, c, amt in daily_cost_agg
+    ]
+
+    monthly_cost_agg = (
+        await session.execute(
+            select(month_expr, curr_expr, func.coalesce(func.sum(AIModelCallLog.total_cost), 0))
+            .where(*base_filter)
+            .group_by(month_expr, curr_expr)
+            .order_by(month_expr.asc(), curr_expr.asc())
+        )
+    ).all()
+    monthly_costs_by_currency = [
+        {"month": str(m), "currency": str(c), "total_cost": f"{quantize_cost(Decimal(str(amt or '0'))):.6f}"}
+        for m, c, amt in monthly_cost_agg
     ]
 
     return {
@@ -133,24 +234,14 @@ async def get_usage_and_cost_analytics(
             "output_tokens": total_output,
             "cached_tokens": total_cached,
             "total_tokens": total_tokens,
-            "costs_by_currency": {k: f"{v:.6f}" for k, v in sorted(costs_by_currency.items())},
+            "costs_by_currency": costs_by_currency,
         },
         "by_model": model_rows,
-        "by_user": [
-            {**v, "total_cost": f"{v['total_cost']:.6f}"} for v in by_user.values()
-        ],
-        "by_application": [
-            {**v, "total_cost": f"{v['total_cost']:.6f}"} for v in by_app.values()
-        ],
-        "daily_token_trend": [{"date": d, **vals} for d, vals in sorted(daily_tokens.items())],
-        "daily_costs_by_currency": [
-            {"date": d, "currency": c, "total_cost": f"{amt:.6f}"}
-            for (d, c), amt in sorted(daily_costs.items())
-        ],
-        "monthly_costs_by_currency": [
-            {"month": m, "currency": c, "total_cost": f"{amt:.6f}"}
-            for (m, c), amt in sorted(monthly_costs.items())
-        ],
+        "by_user": by_user,
+        "by_application": by_app,
+        "daily_token_trend": daily_token_trend,
+        "daily_costs_by_currency": daily_costs_by_currency,
+        "monthly_costs_by_currency": monthly_costs_by_currency,
     }
 
 

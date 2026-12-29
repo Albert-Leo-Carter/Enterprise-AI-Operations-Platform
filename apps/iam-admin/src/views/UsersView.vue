@@ -55,11 +55,26 @@
             <span v-else style="color: #94a3b8">未分配</span>
           </template>
         </el-table-column>
-        <el-table-column label="已绑角色" min-width="180">
+        <el-table-column label="已绑角色" min-width="220">
           <template #default="{ row }">
-            <el-tag v-for="rb in row.role_bindings" :key="rb.role_id + (rb.org_unit_id || '')" size="small" style="margin: 2px">
-              {{ rb.role_code }}
-            </el-tag>
+            <el-tooltip
+              v-for="rb in row.role_bindings"
+              :key="rb.role_id + (rb.org_unit_id || '*')"
+              :content="`范围：${DATA_SCOPE_LABELS[rb.data_scope] || rb.data_scope}｜组织：${resolveOrgName(rb.org_unit_id)}｜到期：${rb.expires_at ? formatDateTime(rb.expires_at) : '长期有效'}`"
+              placement="top"
+            >
+              <el-tag
+                size="small"
+                :type="rb.expires_at ? 'warning' : rb.data_scope === 'ALL_TENANT' ? 'primary' : 'success'"
+                style="margin: 2px"
+              >
+                {{ rb.role_code }}
+                <span v-if="rb.data_scope !== 'ALL_TENANT' || rb.org_unit_id">
+                  · {{ DATA_SCOPE_LABELS[rb.data_scope] || rb.data_scope }}
+                </span>
+                <span v-if="rb.expires_at"> (临)</span>
+              </el-tag>
+            </el-tooltip>
           </template>
         </el-table-column>
         <el-table-column label="账号 / 成员状态" width="140">
@@ -152,11 +167,14 @@
 
         <h4 style="margin: 16px 0 8px">角色与数据域绑定</h4>
         <el-table :data="detailUser.role_bindings" size="small" border>
-          <el-table-column prop="role_code" label="角色编码" />
-          <el-table-column label="数据范围" width="120">
+          <el-table-column prop="role_code" label="角色编码" min-width="120" />
+          <el-table-column label="绑定组织" min-width="110">
+            <template #default="{ row }">{{ resolveOrgName(row.org_unit_id) }}</template>
+          </el-table-column>
+          <el-table-column label="数据范围" width="115">
             <template #default="{ row }">{{ DATA_SCOPE_LABELS[row.data_scope] || row.data_scope }}</template>
           </el-table-column>
-          <el-table-column label="到期时间" width="150">
+          <el-table-column label="到期时间" width="145">
             <template #default="{ row }">{{ row.expires_at ? formatDateTime(row.expires_at) : '长期有效' }}</template>
           </el-table-column>
         </el-table>
@@ -200,28 +218,101 @@
       </template>
     </el-dialog>
 
-    <!-- 角色分配对话框 -->
-    <el-dialog v-model="rolesDialog" title="调整成员角色（受后端静态 SoD 强校验）" width="500px">
-      <el-form label-width="96px">
-        <el-form-item label="目标成员">
-          <strong>{{ rolesTarget?.display_name }}</strong>（{{ rolesTarget?.email }}）
-        </el-form-item>
-        <el-form-item label="角色集合">
-          <el-select v-model="selectedRoleCodes" multiple style="width: 100%">
-            <el-option
-              v-for="r in assignableRoles"
-              :key="r.code"
-              :label="`${r.name} (${r.code})`"
-              :value="r.code"
+    <!-- 角色分配对话框（IAM-UI-01：按绑定行独立维护 org_unit_id / data_scope / expires_at，严禁静默丢失与拉平权限） -->
+    <el-dialog v-model="rolesDialog" title="调整成员角色绑定（受后端权限上限与静态 SoD 强校验）" width="820px">
+      <div style="margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center; gap: 8px">
+        <div>
+          目标成员：<strong>{{ rolesTarget?.display_name }}</strong>（{{ rolesTarget?.email }}）
+        </div>
+        <el-button size="small" type="primary" plain icon="Plus" @click="addRoleBindingRow">
+          新增角色绑定行
+        </el-button>
+      </div>
+
+      <el-table :data="editableRoleBindings" size="small" border style="width: 100%">
+        <el-table-column label="角色" min-width="180">
+          <template #default="{ row }">
+            <el-select v-model="row.role_code" placeholder="选择角色" style="width: 100%">
+              <el-option
+                v-for="r in assignableRoles"
+                :key="r.code"
+                :label="`${r.name} (${r.code})`"
+                :value="r.code"
+              />
+            </el-select>
+          </template>
+        </el-table-column>
+        <el-table-column label="数据范围" width="145">
+          <template #default="{ row }">
+            <el-select v-model="row.data_scope" style="width: 100%">
+              <el-option v-for="(label, k) in DATA_SCOPE_LABELS" :key="k" :label="label" :value="k" />
+            </el-select>
+          </template>
+        </el-table-column>
+        <el-table-column label="限定组织（留空表示不限）" min-width="175">
+          <template #default="{ row }">
+            <el-select v-model="row.org_unit_id" clearable placeholder="全租户（不限组织）" style="width: 100%">
+              <el-option v-for="o in flatOrgs" :key="o.id" :label="`${'—'.repeat(o.depth)} ${o.name}`" :value="o.id" />
+            </el-select>
+          </template>
+        </el-table-column>
+        <el-table-column label="临时到期时间（留空永久）" width="205">
+          <template #default="{ row }">
+            <el-date-picker
+              v-model="row.expires_at"
+              type="datetime"
+              clearable
+              placeholder="长期有效"
+              format="YYYY-MM-DD HH:mm:ss"
+              value-format="YYYY-MM-DDTHH:mm:ss[Z]"
+              style="width: 100%"
             />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="数据范围">
-          <el-select v-model="selectedDataScope" style="width: 100%">
-            <el-option v-for="(label, k) in DATA_SCOPE_LABELS" :key="k" :label="label" :value="k" />
-          </el-select>
-        </el-form-item>
-      </el-form>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="70" align="center">
+          <template #default="{ $index }">
+            <el-button
+              size="small"
+              link
+              type="danger"
+              :disabled="editableRoleBindings.length <= 1"
+              @click="removeRoleBindingRow($index)"
+            >
+              移除
+            </el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+
+      <div v-if="rolesDiff.escalationWarnings.length > 0" style="margin-top: 12px">
+        <el-alert
+          type="warning"
+          :closable="false"
+          show-icon
+          title="检测到权限范围扩大或临时期限延长（后端将独立复核操作者权限上限并完整写入审计日志）"
+        >
+          <ul style="margin: 4px 0 0; padding-left: 18px; font-size: 12px">
+            <li v-for="w in rolesDiff.escalationWarnings" :key="w">{{ w }}</li>
+          </ul>
+        </el-alert>
+      </div>
+
+      <div v-if="rolesDiff.hasChanges" class="roles-diff-box">
+        <div class="roles-diff-title">
+          变更前后对比（保持未修改 {{ rolesDiff.unchangedCount }} 条，新增 {{ rolesDiff.added.length }}，修改
+          {{ rolesDiff.modified.length }}，移除 {{ rolesDiff.removed.length }}）
+        </div>
+        <div v-for="item in rolesDiff.added" :key="'add-' + item.key" class="diff-line diff-add">
+          + [{{ item.role_code }}] {{ item.changes.join('；') }}
+        </div>
+        <div v-for="item in rolesDiff.modified" :key="'mod-' + item.key" class="diff-line diff-mod">
+          ~ [{{ item.role_code }}] {{ item.changes.join('；') }}
+        </div>
+        <div v-for="item in rolesDiff.removed" :key="'rem-' + item.key" class="diff-line diff-rem">
+          - [{{ item.role_code }}] {{ item.changes.join('；') }}
+        </div>
+      </div>
+
       <template #footer>
         <el-button @click="rolesDialog = false">取消</el-button>
         <el-button type="primary" :loading="saving" @click="submitRoles">保存角色绑定</el-button>
@@ -247,6 +338,14 @@ import {
 } from '@/api/iam'
 import type { OrgUnitNode, RoleSummary, UserSummary } from '@/types/iam'
 import { DATA_SCOPE_LABELS, formatDateTime } from '@/utils/format'
+import {
+  buildRoleBindingsPayload,
+  createEmptyRoleBinding,
+  diffRoleBindings,
+  toEditableRoleBindings,
+  validateEditableRoleBindings,
+  type EditableRoleBinding,
+} from '@/utils/roleBindings'
 
 const auth = useAuthStore()
 
@@ -277,8 +376,7 @@ const createForm = reactive({
 
 const rolesDialog = ref(false)
 const rolesTarget = ref<UserSummary | null>(null)
-const selectedRoleCodes = ref<string[]>([])
-const selectedDataScope = ref('ALL_TENANT')
+const editableRoleBindings = ref<EditableRoleBinding[]>([])
 
 function flatten(nodes: OrgUnitNode[]): OrgUnitNode[] {
   const out: OrgUnitNode[] = []
@@ -290,6 +388,20 @@ function flatten(nodes: OrgUnitNode[]): OrgUnitNode[] {
 }
 
 const flatOrgs = computed(() => flatten(orgTree.value))
+const orgNameMap = computed(() => {
+  const m = new Map<string, string>()
+  for (const o of flatOrgs.value) {
+    m.set(o.id, o.name)
+  }
+  return m
+})
+function resolveOrgName(orgId?: string | null): string {
+  if (!orgId) return '全租户'
+  return orgNameMap.value.get(orgId) || orgId
+}
+const rolesDiff = computed(() =>
+  diffRoleBindings(rolesTarget.value?.role_bindings || [], editableRoleBindings.value, resolveOrgName)
+)
 const assignableRoles = computed(() =>
   roles.value.filter((r) => r.status === 'ACTIVE' && r.is_human_assignable)
 )
@@ -368,27 +480,38 @@ async function submitCreate() {
 
 function openRolesDialog(row: UserSummary) {
   rolesTarget.value = row
-  selectedRoleCodes.value = Array.from(new Set(row.role_bindings.map((b) => b.role_code)))
-  selectedDataScope.value = row.role_bindings[0]?.data_scope || 'ALL_TENANT'
+  const mapped = toEditableRoleBindings(row.role_bindings)
+  const primaryOrgId = row.orgs.find((o) => o.is_primary)?.org_unit_id ?? null
+  editableRoleBindings.value = mapped.length > 0 ? mapped : [createEmptyRoleBinding(primaryOrgId)]
   rolesDialog.value = true
 }
 
+function addRoleBindingRow() {
+  const primaryOrgId = rolesTarget.value?.orgs.find((o) => o.is_primary)?.org_unit_id ?? null
+  editableRoleBindings.value.push(createEmptyRoleBinding(primaryOrgId))
+}
+
+function removeRoleBindingRow(index: number) {
+  if (editableRoleBindings.value.length <= 1) return
+  editableRoleBindings.value.splice(index, 1)
+}
+
 async function submitRoles() {
-  if (!rolesTarget.value || selectedRoleCodes.value.length === 0) {
-    ElMessage.warning('请至少保留一个有效角色')
+  if (!rolesTarget.value) return
+  const validationError = validateEditableRoleBindings(editableRoleBindings.value)
+  if (validationError) {
+    ElMessage.warning(validationError)
     return
   }
   saving.value = true
   try {
-    await replaceUserRolesApi(
-      rolesTarget.value.id,
-      selectedRoleCodes.value.map((rc) => ({ role_code: rc, data_scope: selectedDataScope.value }))
-    )
-    ElMessage.success('角色已更新，后端权限缓存已即时失效')
+    const payload = buildRoleBindingsPayload(editableRoleBindings.value)
+    await replaceUserRolesApi(rolesTarget.value.id, payload)
+    ElMessage.success('角色绑定已更新（完整保留组织范围与临时到期元数据，后端缓存已即时失效）')
     rolesDialog.value = false
     await loadUsers()
   } catch (err) {
-    ElMessage.error(extractErrorMessage(err, '更新角色失败（可能触发 SoD 互斥拦截）'))
+    ElMessage.error(extractErrorMessage(err, '更新角色失败（可能触发权限上限或 SoD 互斥拦截）'))
   } finally {
     saving.value = false
   }
@@ -462,5 +585,37 @@ onMounted(async () => {
   gap: 10px;
   margin-bottom: 14px;
   flex-wrap: wrap;
+}
+
+.roles-diff-box {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--eaop-border, #e2e8f0);
+  border-radius: 6px;
+  background: #f8fafc;
+  font-size: 12px;
+}
+
+.roles-diff-title {
+  font-weight: 600;
+  color: #0f172a;
+  margin-bottom: 6px;
+}
+
+.diff-line {
+  line-height: 1.5;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.diff-add {
+  color: #15803d;
+}
+
+.diff-mod {
+  color: #b45309;
+}
+
+.diff-rem {
+  color: #b91c1c;
 }
 </style>

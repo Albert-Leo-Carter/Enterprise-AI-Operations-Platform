@@ -10,6 +10,7 @@ Guarantees:
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 import sys
 import threading
 import time
@@ -89,7 +90,13 @@ def _derive_agent_permissions(
         perms.update({"ai:agent:read", "ai:tool:read", "ai:observability:read"})
     elif role_set & {"APPROVER", "FINANCE_APPROVER", "RISK_APPROVER"}:
         perms.update({"ai:agent:read", "ai:agent:run", "ai:tool:read", "ai:approval:review", "ai:model:invoke"})
-    elif role_set:
+    elif role_set & {
+        "FINANCE_OPERATOR",
+        "BUSINESS_OPERATOR",
+        "AGENT_OPERATOR",
+        "TENANT_OPERATOR",
+        "SYSTEM_AI_AGENT",
+    }:
         perms.update({"ai:agent:read", "ai:agent:run", "ai:tool:read", "ai:model:invoke"})
     return frozenset(perms)
 
@@ -115,7 +122,8 @@ class AgentIAMAuthenticator:
         ).strip()
         self.redis_url = (redis_url if redis_url is not None else settings.IAM_REDIS_URL).strip()
         self._http_transport = http_transport
-        self._profile_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._profile_cache_maxsize = 4096
+        self._profile_cache: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedDict()
         self._inflight_profiles: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self._cache_lock = threading.Lock()
 
@@ -144,7 +152,10 @@ class AgentIAMAuthenticator:
         with self._cache_lock:
             hit = self._profile_cache.get(cache_key)
             if hit is not None and hit[0] > now:
+                self._profile_cache.move_to_end(cache_key)
                 return hit[1]
+            if hit is not None:
+                self._profile_cache.pop(cache_key, None)
             inflight = self._inflight_profiles.get(cache_key)
             if inflight is None:
                 inflight = asyncio.get_running_loop().create_future()
@@ -171,7 +182,15 @@ class AgentIAMAuthenticator:
                 raise UnauthorizedError(f"IAM live session verification rejected (HTTP {resp.status_code})")
             profile = resp.json()["data"]
             with self._cache_lock:
-                self._profile_cache[cache_key] = (time.monotonic() + 15.0, profile)
+                cur_now = time.monotonic()
+                if len(self._profile_cache) >= self._profile_cache_maxsize:
+                    expired_keys = [k for k, (exp, _) in self._profile_cache.items() if exp <= cur_now]
+                    for ek in expired_keys:
+                        self._profile_cache.pop(ek, None)
+                    while len(self._profile_cache) >= self._profile_cache_maxsize:
+                        self._profile_cache.popitem(last=False)
+                self._profile_cache[cache_key] = (cur_now + 15.0, profile)
+                self._profile_cache.move_to_end(cache_key)
             if not inflight.done():
                 inflight.set_result(profile)
             return profile

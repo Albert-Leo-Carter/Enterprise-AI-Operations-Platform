@@ -19,8 +19,13 @@ from app.core.audit import write_audit_log
 from app.core.config import get_settings
 from app.core.decimal_utils import ZERO_DECIMAL, format_money, quantize_money
 from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError, ReconcileXError
-from app.core.security import enforce_sod, evaluate_approval_requirements, require_permission
-from app.core.tenant import apply_sync_rls_context
+from app.core.security import (
+    acquire_distributed_lock,
+    enforce_sod,
+    evaluate_approval_requirements,
+    require_permission,
+)
+from app.core.tenant import apply_for_update_if_supported, apply_sync_rls_context
 from app.db.session import SyncSessionLocal
 from app.engines.reverify.engine import verify_exception_resolution
 from app.models.batch_ops import (
@@ -192,116 +197,122 @@ def _pick_sample_ids(excs: list[ReconciliationException], limit: int = 5) -> lis
 async def compute_job_clusters(
     session: AsyncSession, *, tenant_id: UUID, job_id: UUID
 ) -> list[ExceptionClusterResponse]:
-    job = await session.scalar(
-        select(ReconciliationJob).where(
-            ReconciliationJob.tenant_id == tenant_id,
-            ReconciliationJob.id == job_id,
-        )
-    )
-    if not job:
-        raise NotFoundError("Reconciliation job not found")
-
-    open_excs = (
-        await session.execute(
-            select(ReconciliationException).where(
-                ReconciliationException.tenant_id == tenant_id,
-                ReconciliationException.job_id == job_id,
-                ReconciliationException.status.in_(_OPEN_EXCEPTION_STATUSES),
+    with acquire_distributed_lock(f"cluster_compute:{tenant_id}:{job_id}", ttl_seconds=120) as acquired:
+        if not acquired:
+            raise ConflictError("Cluster computation is already running for this reconciliation job")
+        job = await session.scalar(
+            apply_for_update_if_supported(
+                select(ReconciliationJob).where(
+                    ReconciliationJob.tenant_id == tenant_id,
+                    ReconciliationJob.id == job_id,
+                ),
+                session,
             )
         )
-    ).scalars().all()
+        if not job:
+            raise NotFoundError("Reconciliation job not found")
 
-    # Clear cluster member mappings for this job before re-computing cleanly
-    await session.execute(
-        delete(ExceptionClusterMember).where(
-            ExceptionClusterMember.tenant_id == tenant_id,
-            ExceptionClusterMember.job_id == job_id,
-        )
-    )
-
-    existing_clusters = (
-        await session.execute(
-            select(ExceptionCluster).where(
-                ExceptionCluster.tenant_id == tenant_id,
-                ExceptionCluster.job_id == job_id,
-            )
-        )
-    ).scalars().all()
-    existing_by_key = {c.cluster_key: c for c in existing_clusters}
-
-    grouped: dict[str, list[ReconciliationException]] = defaultdict(list)
-    meta_by_key: dict[str, tuple[str, str, str, str]] = {}
-    for ex in open_excs:
-        ck, label, direction, pattern, ccy = _cluster_fingerprint(ex)
-        grouped[ck].append(ex)
-        meta_by_key[ck] = (label, direction, pattern, ccy)
-
-    active_keys = set(grouped.keys())
-    for ck, c in existing_by_key.items():
-        if ck not in active_keys:
-            c.member_count = 0
-            c.total_abs_diff_amount = ZERO_DECIMAL
-            c.net_diff_amount = ZERO_DECIMAL
-            c.status = "RESOLVED"
-            c.version += 1
-
-    for ck, members in grouped.items():
-        label, direction, pattern, ccy = meta_by_key[ck]
-        total_abs = quantize_money(sum((abs(Decimal(str(m.diff_amount))) for m in members), ZERO_DECIMAL))
-        net_diff = quantize_money(sum((Decimal(str(m.diff_amount)) for m in members), ZERO_DECIMAL))
-        top_sev = max(members, key=lambda m: _SEVERITY_RANK.get(m.severity, 0)).severity
-        samples = _pick_sample_ids(members, limit=5)
-
-        cluster = existing_by_key.get(ck)
-        if cluster is None:
-            cluster = ExceptionCluster(
-                tenant_id=tenant_id,
-                job_id=job_id,
-                cluster_key=ck,
-                cluster_label=label,
-                exception_type=members[0].exception_type,
-                severity=top_sev,
-                diff_direction=direction,
-                system_pattern=pattern,
-                currency=ccy,
-                member_count=len(members),
-                total_abs_diff_amount=total_abs,
-                net_diff_amount=net_diff,
-                sample_exception_ids=samples,
-                status="OPEN",
-            )
-            session.add(cluster)
-            await session.flush()
-        else:
-            cluster.cluster_label = label
-            cluster.severity = top_sev
-            cluster.member_count = len(members)
-            cluster.total_abs_diff_amount = total_abs
-            cluster.net_diff_amount = net_diff
-            cluster.sample_exception_ids = samples
-            if cluster.status == "RESOLVED":
-                cluster.status = "OPEN"
-            cluster.version += 1
-
-        for m in members:
-            session.add(
-                ExceptionClusterMember(
-                    tenant_id=tenant_id,
-                    job_id=job_id,
-                    cluster_id=cluster.id,
-                    exception_id=m.id,
+        open_excs = (
+            await session.execute(
+                select(ReconciliationException).where(
+                    ReconciliationException.tenant_id == tenant_id,
+                    ReconciliationException.job_id == job_id,
+                    ReconciliationException.status.in_(_OPEN_EXCEPTION_STATUSES),
                 )
             )
+        ).scalars().all()
 
-    await write_audit_log(
-        session,
-        tenant_id=tenant_id,
-        action="EXCEPTION_CLUSTERS_COMPUTED",
-        resource_type="reconciliation_job",
-        resource_id=job_id,
-        after_state={"cluster_count": len(grouped), "open_exception_count": len(open_excs)},
-    )
-    await session.commit()
+        # Clear cluster member mappings for this job before re-computing cleanly
+        await session.execute(
+            delete(ExceptionClusterMember).where(
+                ExceptionClusterMember.tenant_id == tenant_id,
+                ExceptionClusterMember.job_id == job_id,
+            )
+        )
+
+        existing_clusters = (
+            await session.execute(
+                select(ExceptionCluster).where(
+                    ExceptionCluster.tenant_id == tenant_id,
+                    ExceptionCluster.job_id == job_id,
+                )
+            )
+        ).scalars().all()
+        existing_by_key = {c.cluster_key: c for c in existing_clusters}
+
+        grouped: dict[str, list[ReconciliationException]] = defaultdict(list)
+        meta_by_key: dict[str, tuple[str, str, str, str]] = {}
+        for ex in open_excs:
+            ck, label, direction, pattern, ccy = _cluster_fingerprint(ex)
+            grouped[ck].append(ex)
+            meta_by_key[ck] = (label, direction, pattern, ccy)
+
+        active_keys = set(grouped.keys())
+        for ck, c in existing_by_key.items():
+            if ck not in active_keys:
+                c.member_count = 0
+                c.total_abs_diff_amount = ZERO_DECIMAL
+                c.net_diff_amount = ZERO_DECIMAL
+                c.status = "RESOLVED"
+                c.version += 1
+
+        for ck, members in grouped.items():
+            label, direction, pattern, ccy = meta_by_key[ck]
+            total_abs = quantize_money(sum((abs(Decimal(str(m.diff_amount))) for m in members), ZERO_DECIMAL))
+            net_diff = quantize_money(sum((Decimal(str(m.diff_amount)) for m in members), ZERO_DECIMAL))
+            top_sev = max(members, key=lambda m: _SEVERITY_RANK.get(m.severity, 0)).severity
+            samples = _pick_sample_ids(members, limit=5)
+
+            cluster = existing_by_key.get(ck)
+            if cluster is None:
+                cluster = ExceptionCluster(
+                    tenant_id=tenant_id,
+                    job_id=job_id,
+                    cluster_key=ck,
+                    cluster_label=label,
+                    exception_type=members[0].exception_type,
+                    severity=top_sev,
+                    diff_direction=direction,
+                    system_pattern=pattern,
+                    currency=ccy,
+                    member_count=len(members),
+                    total_abs_diff_amount=total_abs,
+                    net_diff_amount=net_diff,
+                    sample_exception_ids=samples,
+                    status="OPEN",
+                )
+                session.add(cluster)
+                await session.flush()
+            else:
+                cluster.cluster_label = label
+                cluster.severity = top_sev
+                cluster.member_count = len(members)
+                cluster.total_abs_diff_amount = total_abs
+                cluster.net_diff_amount = net_diff
+                cluster.sample_exception_ids = samples
+                if cluster.status == "RESOLVED":
+                    cluster.status = "OPEN"
+                cluster.version += 1
+
+            for m in members:
+                session.add(
+                    ExceptionClusterMember(
+                        tenant_id=tenant_id,
+                        job_id=job_id,
+                        cluster_id=cluster.id,
+                        exception_id=m.id,
+                    )
+                )
+
+        await write_audit_log(
+            session,
+            tenant_id=tenant_id,
+            action="EXCEPTION_CLUSTERS_COMPUTED",
+            resource_type="reconciliation_job",
+            resource_id=job_id,
+            after_state={"cluster_count": len(grouped), "open_exception_count": len(open_excs)},
+        )
+        await session.commit()
     return await list_job_clusters(session, tenant_id=tenant_id, job_id=job_id)
 
 
@@ -396,29 +407,81 @@ async def list_job_clusters(
 def run_cluster_ai_sync(
     session: Session, *, tenant_id: UUID, cluster_id: UUID, trace_id: str = "ai-cluster-worker"
 ) -> AiClusterRun:
-    apply_sync_rls_context(session, tenant_id)
-    run = run_cluster_attribution(session, tenant_id=tenant_id, cluster_id=cluster_id)
-    session.add(
-        AuditLog(
-            tenant_id=tenant_id,
-            actor_type="AI_AGENT",
-            actor_id="langgraph-cluster-agent",
-            action="AI_CLUSTER_ANALYZED",
-            resource_type="exception_cluster",
-            resource_id=cluster_id,
-            after_state={
-                "ai_cluster_run_id": str(run.id),
-                "status": run.status,
-                "root_cause_category": run.root_cause_category,
-                "target_exception_count": run.target_exception_count,
-                "total_abs_diff_amount": format_money(run.total_abs_diff_amount),
-                "guardrail_passed": run.guardrail_report.get("passed"),
-            },
-            trace_id=trace_id,
+    """Run LangGraph cluster attribution under Redis lock + PG FOR UPDATE + redelivery idempotency (RX2-02)."""
+    with acquire_distributed_lock(f"ai_cluster:{tenant_id}:{cluster_id}", ttl_seconds=180) as acquired:
+        apply_sync_rls_context(session, tenant_id)
+        if not acquired:
+            existing = session.scalar(
+                select(AiClusterRun)
+                .where(
+                    AiClusterRun.tenant_id == tenant_id,
+                    AiClusterRun.cluster_id == cluster_id,
+                )
+                .order_by(AiClusterRun.created_at.desc())
+            )
+            if existing is not None:
+                return existing
+            raise ConflictError("Cluster AI analysis is already running for this cluster")
+
+        # Lock cluster row to serialize concurrent workers even if Redis lock expires/falls back
+        cluster = session.scalar(
+            apply_for_update_if_supported(
+                select(ExceptionCluster).where(
+                    ExceptionCluster.tenant_id == tenant_id,
+                    ExceptionCluster.id == cluster_id,
+                ),
+                session,
+            )
         )
-    )
-    session.commit()
-    return run
+        if cluster is None:
+            raise NotFoundError("Exception cluster not found")
+
+        # Redelivery idempotency guard (task_acks_late=True): avoid duplicate LLM call for same trace_id
+        if trace_id and trace_id not in ("ai-cluster-worker", "ai-cluster"):
+            prior_audit = session.scalar(
+                select(AuditLog)
+                .where(
+                    AuditLog.tenant_id == tenant_id,
+                    AuditLog.action == "AI_CLUSTER_ANALYZED",
+                    AuditLog.resource_id == cluster_id,
+                    AuditLog.trace_id == trace_id,
+                )
+                .order_by(AuditLog.created_at.desc())
+            )
+            if prior_audit is not None and isinstance(prior_audit.after_state, dict):
+                prior_run_id = prior_audit.after_state.get("ai_cluster_run_id")
+                if prior_run_id:
+                    prior_run = session.scalar(
+                        select(AiClusterRun).where(
+                            AiClusterRun.tenant_id == tenant_id,
+                            AiClusterRun.id == UUID(str(prior_run_id)),
+                        )
+                    )
+                    if prior_run is not None:
+                        return prior_run
+
+        run = run_cluster_attribution(session, tenant_id=tenant_id, cluster_id=cluster_id)
+        session.add(
+            AuditLog(
+                tenant_id=tenant_id,
+                actor_type="AI_AGENT",
+                actor_id="langgraph-cluster-agent",
+                action="AI_CLUSTER_ANALYZED",
+                resource_type="exception_cluster",
+                resource_id=cluster_id,
+                after_state={
+                    "ai_cluster_run_id": str(run.id),
+                    "status": run.status,
+                    "root_cause_category": run.root_cause_category,
+                    "target_exception_count": run.target_exception_count,
+                    "total_abs_diff_amount": format_money(run.total_abs_diff_amount),
+                    "guardrail_passed": run.guardrail_report.get("passed"),
+                },
+                trace_id=trace_id,
+            )
+        )
+        session.commit()
+        return run
 
 
 async def trigger_cluster_ai_analysis(
@@ -906,59 +969,269 @@ async def _refresh_job_metrics_after_batch(
 async def reverify_batch_resolution_async(
     session: AsyncSession, *, tenant_id: UUID, user_id: UUID, batch_id: UUID
 ) -> BatchResolutionResponse:
-    res = await session.scalar(
-        select(BatchResolution).where(
-            BatchResolution.tenant_id == tenant_id,
-            BatchResolution.id == batch_id,
-        )
-    )
-    if not res:
-        raise NotFoundError("Batch resolution not found")
-    if res.status not in ("APPROVED", "EXECUTED", "VERIFIED"):
-        raise ConflictError(f"Batch resolution must be APPROVED before reverify (status={res.status})")
-
-    apps = (
-        await session.execute(
-            select(BatchApprovalRecord)
-            .where(
-                BatchApprovalRecord.tenant_id == tenant_id,
-                BatchApprovalRecord.batch_resolution_id == res.id,
-                BatchApprovalRecord.decision == "APPROVED",
-            )
-            .order_by(BatchApprovalRecord.approval_level.asc())
-        )
-    ).scalars().all()
-    approver_ids = [a.approver_id for a in apps]
-
-    items = (
-        await session.execute(
-            select(BatchResolutionItem).where(
-                BatchResolutionItem.tenant_id == tenant_id,
-                BatchResolutionItem.batch_resolution_id == res.id,
+    with acquire_distributed_lock(f"batch_reverify:{tenant_id}:{batch_id}", ttl_seconds=300) as acquired:
+        if not acquired:
+            raise ConflictError("Batch resolution reverification is already running")
+        res = await session.scalar(
+            apply_for_update_if_supported(
+                select(BatchResolution).where(
+                    BatchResolution.tenant_id == tenant_id,
+                    BatchResolution.id == batch_id,
+                ),
+                session,
             )
         )
-    ).scalars().all()
+        if not res:
+            raise NotFoundError("Batch resolution not found")
+        if res.status not in ("APPROVED", "EXECUTED", "VERIFIED"):
+            raise ConflictError(f"Batch resolution must be APPROVED before reverify (status={res.status})")
 
-    if res.status != "VERIFIED":
-        exc_ids = [it.exception_id for it in items]
-        excs = (
+        apps = (
             await session.execute(
-                select(ReconciliationException).where(
-                    ReconciliationException.tenant_id == tenant_id,
-                    ReconciliationException.id.in_(exc_ids),
+                select(BatchApprovalRecord)
+                .where(
+                    BatchApprovalRecord.tenant_id == tenant_id,
+                    BatchApprovalRecord.batch_resolution_id == res.id,
+                    BatchApprovalRecord.decision == "APPROVED",
+                )
+                .order_by(BatchApprovalRecord.approval_level.asc())
+            )
+        ).scalars().all()
+        approver_ids = [a.approver_id for a in apps]
+
+        items = (
+            await session.execute(
+                apply_for_update_if_supported(
+                    select(BatchResolutionItem).where(
+                        BatchResolutionItem.tenant_id == tenant_id,
+                        BatchResolutionItem.batch_resolution_id == res.id,
+                    ),
+                    session,
                 )
             )
         ).scalars().all()
-        exc_map = {e.id: e for e in excs}
-        job = await session.scalar(
-            select(ReconciliationJob).where(
-                ReconciliationJob.tenant_id == tenant_id,
-                ReconciliationJob.id == res.job_id,
+
+        if res.status != "VERIFIED":
+            exc_ids = [it.exception_id for it in items]
+            excs = (
+                await session.execute(
+                    apply_for_update_if_supported(
+                        select(ReconciliationException).where(
+                            ReconciliationException.tenant_id == tenant_id,
+                            ReconciliationException.id.in_(exc_ids),
+                        ),
+                        session,
+                    )
+                )
+            ).scalars().all()
+            exc_map = {e.id: e for e in excs}
+            job = await session.scalar(
+                apply_for_update_if_supported(
+                    select(ReconciliationJob).where(
+                        ReconciliationJob.tenant_id == tenant_id,
+                        ReconciliationJob.id == res.job_id,
+                    ),
+                    session,
+                )
+            )
+
+            all_passed = True
+            verified_cnt = 0
+            for it in items:
+                if it.verify_status == "VERIFIED":
+                    verified_cnt += 1
+                    continue
+                exc = exc_map.get(it.exception_id)
+                if exc is None:
+                    it.verify_status = "FAILED"
+                    it.error_message = "Exception not found"
+                    all_passed = False
+                    continue
+                if exc.status == "CLOSED_VERIFIED":
+                    it.verify_status = "VERIFIED"
+                    verified_cnt += 1
+                    continue
+
+                outcome = verify_exception_resolution(
+                    exception_type=exc.exception_type,
+                    diff_amount=Decimal(str(exc.diff_amount)),
+                    action_type=res.action_type,
+                    adjustment_amount=Decimal(str(it.adjustment_amount)),
+                    resolution_status=res.status,
+                    required_approval_levels=res.required_approval_levels,
+                    proposer_id=res.proposer_id,
+                    approved_approver_ids=approver_ids,
+                )
+                run = ReverificationRun(
+                    tenant_id=tenant_id,
+                    job_id=exc.job_id,
+                    exception_id=exc.id,
+                    resolution_id=None,
+                    before_diff_amount=outcome.before_diff_amount,
+                    after_diff_amount=outcome.after_diff_amount,
+                    verify_result="PASSED" if outcome.passed else "FAILED",
+                    verify_detail={**outcome.detail, "batch_resolution_id": str(res.id)},
+                    triggered_by=user_id,
+                )
+                session.add(run)
+
+                if outcome.passed:
+                    it.verify_status = "VERIFIED"
+                    exc.status = "CLOSED_VERIFIED"
+                    exc.version += 1
+                    verified_cnt += 1
+                    if res.action_type == "MARK_CROSS_PERIOD" and job is not None:
+                        await open_carryover_for_verified_exception_async(
+                            session,
+                            tenant_id=tenant_id,
+                            exc=exc,
+                            job=job,
+                            batch_resolution_id=res.id,
+                        )
+                else:
+                    it.verify_status = "FAILED"
+                    it.error_message = "Deterministic verification checks failed"
+                    all_passed = False
+
+            await session.flush()
+            if all_passed:
+                cas_ver = await session.execute(
+                    update(BatchResolution)
+                    .where(
+                        BatchResolution.id == res.id,
+                        BatchResolution.tenant_id == tenant_id,
+                        BatchResolution.version == res.version,
+                        BatchResolution.status.in_(("APPROVED", "EXECUTED")),
+                    )
+                    .values(status="VERIFIED", version=res.version + 1)
+                )
+                if cas_ver.rowcount == 0:
+                    await session.rollback()
+                    raise ConflictError("Concurrent batch reverification detected")
+            if res.cluster_id is not None:
+                cl = await session.scalar(
+                    select(ExceptionCluster).where(
+                        ExceptionCluster.tenant_id == tenant_id, ExceptionCluster.id == res.cluster_id
+                    )
+                )
+                if cl is not None:
+                    rem = int(
+                        (
+                            await session.scalar(
+                                select(func.count())
+                                .select_from(ExceptionClusterMember)
+                                .join(
+                                    ReconciliationException,
+                                    ReconciliationException.id == ExceptionClusterMember.exception_id,
+                                )
+                                .where(
+                                    ExceptionClusterMember.tenant_id == tenant_id,
+                                    ExceptionClusterMember.cluster_id == cl.id,
+                                    ReconciliationException.status.in_(_OPEN_EXCEPTION_STATUSES),
+                                )
+                            )
+                        )
+                        or 0
+                    )
+                    cl.status = "RESOLVED" if rem == 0 else "PARTIALLY_RESOLVED"
+                    cl.version += 1
+
+            await _refresh_job_metrics_after_batch(session, tenant_id=tenant_id, job_id=res.job_id)
+            await write_audit_log(
+                session,
+                tenant_id=tenant_id,
+                action="BATCH_RESOLUTION_REVERIFIED",
+                resource_type="batch_resolution",
+                resource_id=res.id,
+                after_state={
+                    "verified_count": verified_cnt,
+                    "total_items": len(items),
+                    "batch_status": "VERIFIED" if all_passed else res.status,
+                },
+            )
+            await session.commit()
+            await session.refresh(res)
+
+        return _serialize_batch_resolution(res, approvals=list(apps), items=list(items))
+
+
+def reverify_batch_resolution_sync(
+    session: Session, *, tenant_id: UUID, user_id: UUID, batch_id: UUID, trace_id: str = "reverify-worker"
+) -> dict:
+    """Idempotent batch reverification under Redis lock + PG FOR UPDATE + atomic version CAS (RX2-02)."""
+    with acquire_distributed_lock(f"batch_reverify:{tenant_id}:{batch_id}", ttl_seconds=300) as acquired:
+        if not acquired:
+            return {"batch_resolution_id": str(batch_id), "skipped": True, "reason": "lock_held"}
+        apply_sync_rls_context(session, tenant_id)
+        res = session.scalar(
+            apply_for_update_if_supported(
+                select(BatchResolution).where(
+                    BatchResolution.tenant_id == tenant_id,
+                    BatchResolution.id == batch_id,
+                ),
+                session,
+            )
+        )
+        if res is None or res.status not in ("APPROVED", "EXECUTED"):
+            return {"batch_resolution_id": str(batch_id), "skipped": True, "reason": "not_runnable_status"}
+
+        apps = (
+            session.execute(
+                select(BatchApprovalRecord).where(
+                    BatchApprovalRecord.tenant_id == tenant_id,
+                    BatchApprovalRecord.batch_resolution_id == res.id,
+                    BatchApprovalRecord.decision == "APPROVED",
+                )
+            )
+            .scalars()
+            .all()
+        )
+        approver_ids = [a.approver_id for a in apps]
+        items = (
+            session.execute(
+                apply_for_update_if_supported(
+                    select(BatchResolutionItem).where(
+                        BatchResolutionItem.tenant_id == tenant_id,
+                        BatchResolutionItem.batch_resolution_id == res.id,
+                    ),
+                    session,
+                )
+            )
+            .scalars()
+            .all()
+        )
+        exc_ids = [i.exception_id for i in items]
+        exc_map = (
+            {
+                e.id: e
+                for e in session.execute(
+                    apply_for_update_if_supported(
+                        select(ReconciliationException).where(
+                            ReconciliationException.tenant_id == tenant_id,
+                            ReconciliationException.id.in_(exc_ids),
+                        ),
+                        session,
+                    )
+                )
+                .scalars()
+                .all()
+            }
+            if exc_ids
+            else {}
+        )
+        job = session.scalar(
+            apply_for_update_if_supported(
+                select(ReconciliationJob).where(
+                    ReconciliationJob.tenant_id == tenant_id,
+                    ReconciliationJob.id == res.job_id,
+                ),
+                session,
             )
         )
 
         all_passed = True
         verified_cnt = 0
+        newly_verified = 0
         for it in items:
             if it.verify_status == "VERIFIED":
                 verified_cnt += 1
@@ -966,10 +1239,12 @@ async def reverify_batch_resolution_async(
             exc = exc_map.get(it.exception_id)
             if exc is None:
                 it.verify_status = "FAILED"
-                it.error_message = "Exception not found"
                 all_passed = False
                 continue
-
+            if exc.status == "CLOSED_VERIFIED":
+                it.verify_status = "VERIFIED"
+                verified_cnt += 1
+                continue
             outcome = verify_exception_resolution(
                 exception_type=exc.exception_type,
                 diff_amount=Decimal(str(exc.diff_amount)),
@@ -980,62 +1255,74 @@ async def reverify_batch_resolution_async(
                 proposer_id=res.proposer_id,
                 approved_approver_ids=approver_ids,
             )
-            run = ReverificationRun(
-                tenant_id=tenant_id,
-                job_id=exc.job_id,
-                exception_id=exc.id,
-                resolution_id=None,
-                before_diff_amount=outcome.before_diff_amount,
-                after_diff_amount=outcome.after_diff_amount,
-                verify_result="PASSED" if outcome.passed else "FAILED",
-                verify_detail={**outcome.detail, "batch_resolution_id": str(res.id)},
-                triggered_by=user_id,
+            session.add(
+                ReverificationRun(
+                    tenant_id=tenant_id,
+                    job_id=exc.job_id,
+                    exception_id=exc.id,
+                    resolution_id=None,
+                    before_diff_amount=outcome.before_diff_amount,
+                    after_diff_amount=outcome.after_diff_amount,
+                    verify_result="PASSED" if outcome.passed else "FAILED",
+                    verify_detail={**outcome.detail, "batch_resolution_id": str(res.id)},
+                    triggered_by=user_id,
+                )
             )
-            session.add(run)
-
             if outcome.passed:
                 it.verify_status = "VERIFIED"
                 exc.status = "CLOSED_VERIFIED"
                 exc.version += 1
                 verified_cnt += 1
+                newly_verified += 1
                 if res.action_type == "MARK_CROSS_PERIOD" and job is not None:
-                    await open_carryover_for_verified_exception_async(
+                    open_carryover_for_verified_exception_sync(
                         session,
                         tenant_id=tenant_id,
                         exc=exc,
                         job=job,
                         batch_resolution_id=res.id,
+                        trace_id=trace_id,
                     )
             else:
                 it.verify_status = "FAILED"
-                it.error_message = "Deterministic verification checks failed"
                 all_passed = False
 
-        await session.flush()
+        session.flush()
+        final_status = res.status
         if all_passed:
-            res.status = "VERIFIED"
-            res.version += 1
+            cas_ver = session.execute(
+                update(BatchResolution)
+                .where(
+                    BatchResolution.id == res.id,
+                    BatchResolution.tenant_id == tenant_id,
+                    BatchResolution.version == res.version,
+                    BatchResolution.status.in_(("APPROVED", "EXECUTED")),
+                )
+                .values(status="VERIFIED", version=res.version + 1)
+            )
+            if cas_ver.rowcount == 0:
+                session.rollback()
+                return {"batch_resolution_id": str(res.id), "skipped": True, "reason": "concurrent_update"}
+            final_status = "VERIFIED"
         if res.cluster_id is not None:
-            cl = await session.scalar(
+            cl = session.scalar(
                 select(ExceptionCluster).where(
                     ExceptionCluster.tenant_id == tenant_id, ExceptionCluster.id == res.cluster_id
                 )
             )
             if cl is not None:
                 rem = int(
-                    (
-                        await session.scalar(
-                            select(func.count())
-                            .select_from(ExceptionClusterMember)
-                            .join(
-                                ReconciliationException,
-                                ReconciliationException.id == ExceptionClusterMember.exception_id,
-                            )
-                            .where(
-                                ExceptionClusterMember.tenant_id == tenant_id,
-                                ExceptionClusterMember.cluster_id == cl.id,
-                                ReconciliationException.status.in_(_OPEN_EXCEPTION_STATUSES),
-                            )
+                    session.scalar(
+                        select(func.count())
+                        .select_from(ExceptionClusterMember)
+                        .join(
+                            ReconciliationException,
+                            ReconciliationException.id == ExceptionClusterMember.exception_id,
+                        )
+                        .where(
+                            ExceptionClusterMember.tenant_id == tenant_id,
+                            ExceptionClusterMember.cluster_id == cl.id,
+                            ReconciliationException.status.in_(_OPEN_EXCEPTION_STATUSES),
                         )
                     )
                     or 0
@@ -1043,185 +1330,41 @@ async def reverify_batch_resolution_async(
                 cl.status = "RESOLVED" if rem == 0 else "PARTIALLY_RESOLVED"
                 cl.version += 1
 
-        await _refresh_job_metrics_after_batch(session, tenant_id=tenant_id, job_id=res.job_id)
-        await write_audit_log(
-            session,
-            tenant_id=tenant_id,
-            action="BATCH_RESOLUTION_REVERIFIED",
-            resource_type="batch_resolution",
-            resource_id=res.id,
-            after_state={
-                "verified_count": verified_cnt,
-                "total_items": len(items),
-                "batch_status": res.status,
-            },
-        )
-        await session.commit()
-        await session.refresh(res)
-
-    return _serialize_batch_resolution(res, approvals=list(apps), items=list(items))
-
-
-def reverify_batch_resolution_sync(
-    session: Session, *, tenant_id: UUID, user_id: UUID, batch_id: UUID, trace_id: str = "reverify-worker"
-) -> dict:
-    apply_sync_rls_context(session, tenant_id)
-    res = session.scalar(
-        select(BatchResolution).where(BatchResolution.tenant_id == tenant_id, BatchResolution.id == batch_id)
-    )
-    if res is None or res.status not in ("APPROVED", "EXECUTED"):
-        return {"batch_resolution_id": str(batch_id), "skipped": True}
-
-    apps = (
-        session.execute(
-            select(BatchApprovalRecord).where(
-                BatchApprovalRecord.tenant_id == tenant_id,
-                BatchApprovalRecord.batch_resolution_id == res.id,
-                BatchApprovalRecord.decision == "APPROVED",
+        open_excs = (
+            session.execute(
+                select(ReconciliationException).where(
+                    ReconciliationException.tenant_id == tenant_id,
+                    ReconciliationException.job_id == res.job_id,
+                    ReconciliationException.status != "CLOSED_VERIFIED",
+                )
             )
+            .scalars()
+            .all()
         )
-        .scalars()
-        .all()
-    )
-    approver_ids = [a.approver_id for a in apps]
-    items = (
-        session.execute(
-            select(BatchResolutionItem).where(
-                BatchResolutionItem.tenant_id == tenant_id,
-                BatchResolutionItem.batch_resolution_id == res.id,
-            )
-        )
-        .scalars()
-        .all()
-    )
-    exc_map = {
-        e.id: e
-        for e in session.execute(
-            select(ReconciliationException).where(
-                ReconciliationException.tenant_id == tenant_id,
-                ReconciliationException.id.in_([i.exception_id for i in items]),
-            )
-        )
-        .scalars()
-        .all()
-    }
-    job = session.scalar(
-        select(ReconciliationJob).where(ReconciliationJob.tenant_id == tenant_id, ReconciliationJob.id == res.job_id)
-    )
+        if job is not None:
+            job.unresolved_exception_count = len(open_excs)
+            job.net_diff_amount = quantize_money(sum((Decimal(str(e.diff_amount)) for e in open_excs), ZERO_DECIMAL))
+            if len(open_excs) == 0:
+                job.status = "CLOSED"
 
-    all_passed = True
-    verified_cnt = 0
-    for it in items:
-        if it.verify_status == "VERIFIED":
-            verified_cnt += 1
-            continue
-        exc = exc_map.get(it.exception_id)
-        if exc is None:
-            it.verify_status = "FAILED"
-            all_passed = False
-            continue
-        outcome = verify_exception_resolution(
-            exception_type=exc.exception_type,
-            diff_amount=Decimal(str(exc.diff_amount)),
-            action_type=res.action_type,
-            adjustment_amount=Decimal(str(it.adjustment_amount)),
-            resolution_status=res.status,
-            required_approval_levels=res.required_approval_levels,
-            proposer_id=res.proposer_id,
-            approved_approver_ids=approver_ids,
-        )
         session.add(
-            ReverificationRun(
+            AuditLog(
                 tenant_id=tenant_id,
-                job_id=exc.job_id,
-                exception_id=exc.id,
-                resolution_id=None,
-                before_diff_amount=outcome.before_diff_amount,
-                after_diff_amount=outcome.after_diff_amount,
-                verify_result="PASSED" if outcome.passed else "FAILED",
-                verify_detail={**outcome.detail, "batch_resolution_id": str(res.id)},
-                triggered_by=user_id,
+                actor_type="SYSTEM",
+                actor_id="batch-reverify-worker",
+                action="BATCH_RESOLUTION_REVERIFIED",
+                resource_type="batch_resolution",
+                resource_id=res.id,
+                after_state={
+                    "verified_count": verified_cnt,
+                    "newly_verified": newly_verified,
+                    "batch_status": final_status,
+                },
+                trace_id=trace_id,
             )
         )
-        if outcome.passed:
-            it.verify_status = "VERIFIED"
-            exc.status = "CLOSED_VERIFIED"
-            exc.version += 1
-            verified_cnt += 1
-            if res.action_type == "MARK_CROSS_PERIOD" and job is not None:
-                open_carryover_for_verified_exception_sync(
-                    session,
-                    tenant_id=tenant_id,
-                    exc=exc,
-                    job=job,
-                    batch_resolution_id=res.id,
-                    trace_id=trace_id,
-                )
-        else:
-            it.verify_status = "FAILED"
-            all_passed = False
-
-    session.flush()
-    if all_passed:
-        res.status = "VERIFIED"
-        res.version += 1
-    if res.cluster_id is not None:
-        cl = session.scalar(
-            select(ExceptionCluster).where(
-                ExceptionCluster.tenant_id == tenant_id, ExceptionCluster.id == res.cluster_id
-            )
-        )
-        if cl is not None:
-            rem = int(
-                session.scalar(
-                    select(func.count())
-                    .select_from(ExceptionClusterMember)
-                    .join(
-                        ReconciliationException,
-                        ReconciliationException.id == ExceptionClusterMember.exception_id,
-                    )
-                    .where(
-                        ExceptionClusterMember.tenant_id == tenant_id,
-                        ExceptionClusterMember.cluster_id == cl.id,
-                        ReconciliationException.status.in_(_OPEN_EXCEPTION_STATUSES),
-                    )
-                )
-                or 0
-            )
-            cl.status = "RESOLVED" if rem == 0 else "PARTIALLY_RESOLVED"
-            cl.version += 1
-
-    open_excs = (
-        session.execute(
-            select(ReconciliationException).where(
-                ReconciliationException.tenant_id == tenant_id,
-                ReconciliationException.job_id == res.job_id,
-                ReconciliationException.status != "CLOSED_VERIFIED",
-            )
-        )
-        .scalars()
-        .all()
-    )
-    if job is not None:
-        job.unresolved_exception_count = len(open_excs)
-        job.net_diff_amount = quantize_money(sum((Decimal(str(e.diff_amount)) for e in open_excs), ZERO_DECIMAL))
-        if len(open_excs) == 0:
-            job.status = "CLOSED"
-
-    session.add(
-        AuditLog(
-            tenant_id=tenant_id,
-            actor_type="SYSTEM",
-            actor_id="batch-reverify-worker",
-            action="BATCH_RESOLUTION_REVERIFIED",
-            resource_type="batch_resolution",
-            resource_id=res.id,
-            after_state={"verified_count": verified_cnt, "batch_status": res.status},
-            trace_id=trace_id,
-        )
-    )
-    session.commit()
-    return {"batch_resolution_id": str(res.id), "verified_count": verified_cnt, "status": res.status}
+        session.commit()
+        return {"batch_resolution_id": str(res.id), "verified_count": verified_cnt, "status": final_status}
 
 
 async def list_batch_resolutions(

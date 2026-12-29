@@ -1,7 +1,20 @@
 from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+VALID_AUTH_MODES: frozenset[str] = frozenset({"local", "hybrid", "iam"})
+
+
+def validate_auth_mode(raw_mode: str) -> str:
+    """Strictly validate AUTH_MODE against the allowlist (fail-closed, RX-01)."""
+    normalized = (raw_mode or "").strip().lower()
+    if normalized not in VALID_AUTH_MODES:
+        raise ValueError(
+            f"Invalid AUTH_MODE {raw_mode!r}; must be one of {sorted(VALID_AUTH_MODES)}"
+        )
+    return normalized
 
 
 class Settings(BaseSettings):
@@ -51,6 +64,11 @@ class Settings(BaseSettings):
     # V1.2 Automated Connectors: MultiFernet credential encryption & SSRF boundary
     CREDENTIALS_ENCRYPTION_KEY: str = ""
     ALLOW_PRIVATE_CONNECTOR_ENDPOINTS: bool = False
+    ALLOWED_CONNECTOR_HOSTS: str = ""
+
+    # CORS & Trusted Reverse Proxy Configuration (RX-03 / RX-07)
+    CORS_ALLOW_ORIGINS: str = "http://localhost:5173,http://localhost:8080,http://127.0.0.1:5173"
+    TRUSTED_PROXY_IPS: str = "172.16.0.0/12,10.0.0.0/8,127.0.0.1"
 
     # V1.2.1 Cold Parquet Archival & Prometheus Observability
     COLD_ARCHIVE_ENABLED: bool = True
@@ -71,6 +89,20 @@ class Settings(BaseSettings):
     EAOP_IAM_APP_CODE: str = "reconcilex"
     EAOP_IAM_INTERNAL_SERVICE_KEY: str = ""
     EAOP_IAM_REDIS_URL: str = ""
+    IAM_FAIL_CLOSED_ON_REDIS_ERROR: bool = True
+
+    @field_validator("AUTH_MODE")
+    @classmethod
+    def _validate_auth_mode_field(cls, value: str) -> str:
+        return validate_auth_mode(value)
+
+    @property
+    def cors_origins_list(self) -> list[str]:
+        return [origin.strip() for origin in self.CORS_ALLOW_ORIGINS.split(",") if origin.strip()]
+
+    @property
+    def allowed_connector_hosts(self) -> tuple[str, ...]:
+        return tuple(h.strip().lower() for h in self.ALLOWED_CONNECTOR_HOSTS.split(",") if h.strip())
 
     @property
     def storage_path(self) -> Path:
@@ -96,7 +128,12 @@ INSECURE_DEFAULT_SECRET_KEYS: frozenset[str] = frozenset(
 
 
 def validate_runtime_security(settings: Settings) -> None:
-    """Fail closed when running outside development with insecure defaults."""
+    """Fail closed when running with invalid AUTH_MODE or insecure non-dev defaults."""
+    try:
+        validate_auth_mode(settings.AUTH_MODE)
+    except ValueError as exc:
+        raise RuntimeError(f"Insecure runtime configuration: {exc}") from exc
+
     if settings.APP_ENV.lower() == "development":
         return
 
@@ -111,6 +148,10 @@ def validate_runtime_security(settings: Settings) -> None:
         violations.append("CELERY_TASK_ALWAYS_EAGER must be False outside development")
     if settings.ALLOW_DEV_TENANT_BOOTSTRAP:
         violations.append("ALLOW_DEV_TENANT_BOOTSTRAP must be False outside development")
+    if "*" in settings.cors_origins_list:
+        violations.append("CORS_ALLOW_ORIGINS must not contain '*' outside development")
+    if settings.AUTH_MODE in ("hybrid", "iam") and not settings.EAOP_IAM_BASE_URL.strip():
+        violations.append("EAOP_IAM_BASE_URL must be configured when AUTH_MODE is hybrid/iam outside development")
     if settings.APP_ENV.lower() != "testing":
         if not settings.CREDENTIALS_ENCRYPTION_KEY or not settings.CREDENTIALS_ENCRYPTION_KEY.strip():
             violations.append("CREDENTIALS_ENCRYPTION_KEY must be configured outside development")

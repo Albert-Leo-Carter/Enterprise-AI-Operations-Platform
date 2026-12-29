@@ -1,0 +1,74 @@
+name: CI - PG16 DR Scripts & C2R Infra Gates
+
+on:
+  push:
+    branches: [main, develop, "integration/qsr-phase35", "fix/qsr-*"]
+    paths:
+      - "infrastructure/**"
+      - "tests/scripts/**"
+      - "apps/reconcilex/backend/Dockerfile*"
+      - "apps/eaop-console/nginx.conf"
+      - "apps/eaop-console/security_headers.conf"
+      - ".github/workflows/ci-pg16-dr-scripts.yml"
+  pull_request:
+    branches: [main, develop, "integration/qsr-phase35"]
+    paths:
+      - "infrastructure/**"
+      - "tests/scripts/**"
+      - "apps/reconcilex/backend/Dockerfile*"
+      - "apps/eaop-console/nginx.conf"
+      - "apps/eaop-console/security_headers.conf"
+      - ".github/workflows/ci-pg16-dr-scripts.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  pg16-dr-scripts-and-live-backup-restore:
+    name: PG16 DR Script Unit Suite & Live PG16 Backup->Restore Verification (CMR-W5-01)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Install test dependencies
+        run: pip install pytest pyyaml cryptography pydantic pydantic-settings
+      - name: Run full tests/scripts/ suite (C3-01..04 + C2R + INT-01 + CON-01 gates)
+        run: pytest -v -rs tests/scripts/
+      - name: Live PG16 container end-to-end backup -> restore_verify with built-in SQL assertions
+        run: |
+          set -euo pipefail
+          OUT_DIR="$(mktemp -d)"
+          cleanup() {
+            docker rm -f eaop-w5-ci-pg-src eaop-w5-ci-pg-dst >/dev/null 2>&1 || true
+            rm -rf "$OUT_DIR"
+          }
+          trap cleanup EXIT
+          chmod 700 "$OUT_DIR"
+          docker run -d --name eaop-w5-ci-pg-src -e POSTGRES_PASSWORD=ci_pg_src_pwd postgres:16-bookworm
+          docker run -d --name eaop-w5-ci-pg-dst -e POSTGRES_PASSWORD=ci_pg_dst_pwd postgres:16-bookworm
+          for c in eaop-w5-ci-pg-src eaop-w5-ci-pg-dst; do
+            for i in $(seq 1 45); do
+              if docker exec "$c" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1 \
+                 && docker exec "$c" sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -h 127.0.0.1 -U postgres -d postgres -c "SELECT 1"' >/dev/null 2>&1; then
+                break
+              fi
+              sleep 1
+            done
+          done
+          docker exec -e PGPASSWORD=ci_pg_src_pwd eaop-w5-ci-pg-src psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
+            -c "CREATE ROLE eaop_ai_app LOGIN NOSUPERUSER NOBYPASSRLS;" \
+            -c "CREATE DATABASE eaop_ai;"
+          docker exec -e PGPASSWORD=ci_pg_src_pwd eaop-w5-ci-pg-src psql -U postgres -d eaop_ai -v ON_ERROR_STOP=1 -c "
+            CREATE TABLE public.alembic_version (version_num varchar(32) PRIMARY KEY);
+            INSERT INTO public.alembic_version VALUES ('0001_init_ci');
+            CREATE TABLE public.w5_probe (id serial PRIMARY KEY, tenant_id uuid NOT NULL);
+            ALTER TABLE public.w5_probe ENABLE ROW LEVEL SECURITY;
+            ALTER TABLE public.w5_probe FORCE ROW LEVEL SECURITY;
+          "
+          BAK_LINE="$(bash infrastructure/scripts/pg16_backup.sh --mode isolated --instance eaop-w5-ci-pg-src --database eaop_ai --output-dir "$OUT_DIR" --min-free-mb 100 | grep '^BACKUP_DIR=')"
+          BAK_DIR="${BAK_LINE#BACKUP_DIR=}"
+          bash infrastructure/scripts/pg16_restore_verify.sh --backup-dir "$BAK_DIR" --source-db eaop_ai --target-container eaop-w5-ci-pg-dst --target-db eaop_w5_restore_verify --min-tables 2 --min-force-rls 1
+          echo "LIVE_PG16_DR_BACKUP_RESTORE_PASS"
