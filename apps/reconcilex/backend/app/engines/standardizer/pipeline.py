@@ -13,6 +13,7 @@ import hashlib
 import io
 import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -125,7 +126,8 @@ def _load_dataframe(
         )
 
     if fmt == "JSON":
-        parsed = json.loads(file_bytes.decode("utf-8-sig"))
+        # Preserve exact numeric strings to prevent IEEE-754 float64 precision corruption (RX-05)
+        parsed = json.loads(file_bytes.decode("utf-8-sig"), parse_float=str, parse_int=str)
         if isinstance(parsed, dict):
             # Support wrapper payloads like {"records": [...]} or {"data": [...]}
             for key in ("records", "data", "items", "rows"):
@@ -136,7 +138,7 @@ def _load_dataframe(
             raise ValueError("JSON input must be a list of objects")
         if max_rows is not None:
             parsed = parsed[:max_rows]
-        df = pd.DataFrame(parsed)
+        df = pd.DataFrame(parsed, dtype=object)
         return df.fillna("").astype(str)
 
     raise ValueError(f"Unsupported file format: {file_format}")
@@ -255,6 +257,8 @@ def standardize_file(
     max_rows: int | None = None,
     max_import_rows: int | None = None,
     parquet_output_path: Path | None = None,
+    on_progress: Callable[[int, int], None] | None = None,
+    progress_chunk_size: int = 2000,
 ) -> StandardizationResult:
     """Execute deterministic standardization over uploaded bytes."""
     load_limit = (
@@ -348,8 +352,12 @@ def standardize_file(
     resolve_tt = _resolve_trans_type
     is_line_granularity = match_granularity == "LINE"
     row_offset = header_row_index + 2
+    total_row_count = result.total_rows
+    chunk_step = max(int(progress_chunk_size), 1)
 
     for idx, raw_vals in enumerate(zip(*col_lists)):
+        if on_progress is not None and idx > 0 and idx % chunk_step == 0:
+            on_progress(idx, total_row_count)
         raw_row_number = idx + row_offset  # 1-based line number including header
         cleaned_vals = [clean(v) for v in raw_vals]
         raw_payload = dict(zip(col_names, cleaned_vals))

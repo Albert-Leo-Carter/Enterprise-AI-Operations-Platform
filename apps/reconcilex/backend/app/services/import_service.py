@@ -9,6 +9,7 @@ from pathlib import Path
 from uuid import UUID
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.audit import write_audit_log
@@ -152,7 +153,32 @@ async def upload_and_import_batch(
         created_by=user_id,
     )
     session.add(batch)
-    await session.flush()
+    try:
+        await session.flush()
+    except IntegrityError:
+        await session.rollback()
+        existing_race = await session.scalar(
+            select(ImportBatch).where(
+                ImportBatch.tenant_id == tenant_id,
+                ImportBatch.idempotency_key == idempotency_key,
+            )
+        )
+        if existing_race is not None:
+            same_request = (
+                existing_race.data_source_id == data_source_id
+                and existing_race.mapping_template_id == mapping_template_id
+                and existing_race.business_date_start == business_date_start
+                and existing_race.business_date_end == business_date_end
+                and existing_race.file_sha256 == file_sha256
+            )
+            if not same_request:
+                raise ConflictError(
+                    "Idempotency-Key conflict: request payload differs from original batch",
+                    code="IDEMPOTENCY_CONFLICT_409",
+                    detail={"existing_batch_id": str(existing_race.id)},
+                )
+            return existing_race
+        raise
 
     await write_audit_log(
         session,

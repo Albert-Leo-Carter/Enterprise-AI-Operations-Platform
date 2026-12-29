@@ -6,6 +6,7 @@ import base64
 from dataclasses import dataclass
 import fnmatch
 import hashlib
+import hmac
 import io
 import json
 import posixpath
@@ -20,9 +21,11 @@ from app.core.exceptions import ReconcileXError
 from app.engines.connectors.security import (
     sanitize_sftp_filename,
     sanitize_sftp_remote_dir,
-    validate_connector_http_url,
-    validate_sftp_host,
+    validate_connector_http_url_with_ips,
+    validate_sftp_host_with_ips,
 )
+
+_STREAM_CHUNK_BYTES = 64 * 1024
 
 
 @dataclass(frozen=True)
@@ -77,45 +80,83 @@ def _format_sha256_fingerprint(host_key: paramiko.PKey) -> str:
 
 
 class ParamikoSftpTransport:
-    """Production SFTP client using Paramiko with optional pinned SHA256 host-key verification."""
+    """Production SFTP client using Paramiko with pre-auth SHA256 host-key verification (RX-02)."""
 
-    def _connect(self, config: dict[str, Any], creds: dict[str, Any]) -> tuple[paramiko.Transport, paramiko.SFTPClient]:
-        host = validate_sftp_host(str(config.get("host", "")))
+    def _connect(
+        self,
+        config: dict[str, Any],
+        creds: dict[str, Any],
+        *,
+        allow_unpinned_discovery: bool = False,
+    ) -> tuple[paramiko.Transport, paramiko.SFTPClient]:
         port = int(config.get("port", 22))
+        host, resolved_ips = validate_sftp_host_with_ips(str(config.get("host", "")), port=port)
         username = str(creds.get("username") or config.get("username") or "").strip()
         if not username:
             raise ReconcileXError("SFTP_AUTH_INVALID_422", "SFTP username is required", status_code=422)
 
-        transport = paramiko.Transport((host, port))
+        password = creds.get("password")
+        private_key_pem = creds.get("private_key")
+        passphrase = creds.get("passphrase")
+        pkey = (
+            _load_private_key(str(private_key_pem), str(passphrase) if passphrase else None)
+            if private_key_pem
+            else None
+        )
+        if pkey is None and not password:
+            raise ReconcileXError(
+                "SFTP_AUTH_INVALID_422", "SFTP requires either password or SSH private key", status_code=422
+            )
+
+        pinned_fp = str(config.get("host_key_fingerprint_sha256") or "").strip()
+        settings = get_settings()
+        is_dev = settings.APP_ENV.lower() in ("development", "testing")
+        if not pinned_fp and not is_dev and not allow_unpinned_discovery:
+            raise ReconcileXError(
+                "SFTP_HOST_KEY_REQUIRED_422",
+                "SFTP host_key_fingerprint_sha256 must be pinned outside development",
+                status_code=422,
+            )
+
+        # Pin to validated resolved IP when available to close DNS-rebinding TOCTOU window
+        connect_target = resolved_ips[0] if resolved_ips else host
+        transport = paramiko.Transport((connect_target, port))
         transport.banner_timeout = 15.0
         transport.auth_timeout = 15.0
         transport.connect_timeout = 15.0
 
-        password = creds.get("password")
-        private_key_pem = creds.get("private_key")
-        passphrase = creds.get("passphrase")
-        pkey = _load_private_key(str(private_key_pem), str(passphrase) if passphrase else None) if private_key_pem else None
-
         try:
-            if pkey is not None:
-                transport.connect(username=username, pkey=pkey)
-            elif password:
-                transport.connect(username=username, password=str(password))
-            else:
+            # 1. Perform SSH transport handshake ONLY — ZERO credentials transmitted yet (RX-02)
+            transport.start_client(timeout=15.0)
+
+            # 2. Verify remote server Host Key fingerprint BEFORE authenticating
+            remote_key = transport.get_remote_server_key()
+            if remote_key is None:
                 raise ReconcileXError(
-                    "SFTP_AUTH_INVALID_422", "SFTP requires either password or SSH private key", status_code=422
+                    "SFTP_HOST_KEY_MISSING_403",
+                    "Remote SFTP server did not present a host key",
+                    status_code=403,
+                )
+            actual_fp = _format_sha256_fingerprint(remote_key)
+            if pinned_fp and not hmac.compare_digest(actual_fp, pinned_fp):
+                raise ReconcileXError(
+                    "SFTP_HOST_KEY_MISMATCH_403",
+                    f"SFTP host key fingerprint mismatch (expected {pinned_fp}, got {actual_fp})",
+                    status_code=403,
                 )
 
-            pinned_fp = str(config.get("host_key_fingerprint_sha256") or "").strip()
-            if pinned_fp:
-                remote_key = transport.get_remote_server_key()
-                actual_fp = _format_sha256_fingerprint(remote_key)
-                if actual_fp != pinned_fp:
-                    raise ReconcileXError(
-                        "SFTP_HOST_KEY_MISMATCH_403",
-                        f"SFTP host key fingerprint mismatch (expected {pinned_fp}, got {actual_fp})",
-                        status_code=403,
-                    )
+            # 3. Authenticate ONLY AFTER Host Key identity has been verified
+            if pkey is not None:
+                transport.auth_publickey(username, pkey)
+            else:
+                transport.auth_password(username, str(password))
+
+            if not transport.is_authenticated():
+                raise ReconcileXError(
+                    "SFTP_AUTH_FAILED_401",
+                    "SFTP authentication did not complete",
+                    status_code=401,
+                )
 
             sftp = paramiko.SFTPClient.from_transport(transport)
             if sftp is None:
@@ -190,9 +231,22 @@ class ParamikoSftpTransport:
                     f"Remote SFTP file '{remote_path}' exceeds MAX_UPLOAD_BYTES ({max_bytes})",
                     status_code=413,
                 )
-            buf = io.BytesIO()
-            sftp.getfo(remote_path, buf)
-            return buf.getvalue()
+            chunks: list[bytes] = []
+            total = 0
+            with sftp.open(remote_path, "rb") as rf:
+                while True:
+                    chunk = rf.read(_STREAM_CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > max_bytes:
+                        raise ReconcileXError(
+                            "FILE_TOO_LARGE_413",
+                            f"Remote SFTP file '{remote_path}' exceeds MAX_UPLOAD_BYTES ({max_bytes})",
+                            status_code=413,
+                        )
+                    chunks.append(chunk)
+            return b"".join(chunks)
         finally:
             sftp.close()
             transport.close()
@@ -216,15 +270,21 @@ class HttpApiTransport:
         return headers
 
     def test_connection(self, config: dict[str, Any], creds: dict[str, Any]) -> dict[str, Any]:
-        url = validate_connector_http_url(str(config.get("endpoint_url", "")))
+        url, _ = validate_connector_http_url_with_ips(str(config.get("endpoint_url", "")))
         headers = self._build_headers(config, creds)
         method = str(config.get("http_method", "GET")).upper()
-        with httpx.Client(timeout=httpx.Timeout(10.0, read=20.0), follow_redirects=False) as client:
-            resp = client.request(method, url, headers=headers)
+        with httpx.Client(
+            timeout=httpx.Timeout(10.0, read=20.0),
+            follow_redirects=False,
+            trust_env=False,
+        ) as client:
+            with client.stream(method, url, headers=headers) as resp:
+                status_code = resp.status_code
+                ctype = resp.headers.get("content-type", "")
         return {
-            "ok": 200 <= resp.status_code < 300,
-            "status_code": resp.status_code,
-            "content_type": resp.headers.get("content-type", ""),
+            "ok": 200 <= status_code < 300,
+            "status_code": status_code,
+            "content_type": ctype,
             "endpoint_url": url,
         }
 
@@ -237,7 +297,7 @@ class HttpApiTransport:
         biz_date_start: str,
         biz_date_end: str,
     ) -> ApiPageResult:
-        url = validate_connector_http_url(str(config.get("endpoint_url", "")))
+        url, _ = validate_connector_http_url_with_ips(str(config.get("endpoint_url", "")))
         headers = self._build_headers(config, creds)
         method = str(config.get("http_method", "GET")).upper()
         cursor_param = str(config.get("cursor_param") or "cursor")
@@ -254,19 +314,39 @@ class HttpApiTransport:
             params[cursor_param] = cursor
 
         max_bytes = get_settings().MAX_UPLOAD_BYTES
-        with httpx.Client(timeout=httpx.Timeout(10.0, read=60.0), follow_redirects=False) as client:
-            resp = client.request(method, url, headers=headers, params=params)
-        resp.raise_for_status()
-        if len(resp.content) > max_bytes:
-            raise ReconcileXError("FILE_TOO_LARGE_413", "API response exceeds MAX_UPLOAD_BYTES", status_code=413)
+        chunks: list[bytes] = []
+        total = 0
+        with httpx.Client(
+            timeout=httpx.Timeout(10.0, read=60.0),
+            follow_redirects=False,
+            trust_env=False,
+        ) as client:
+            with client.stream(method, url, headers=headers, params=params) as resp:
+                resp.raise_for_status()
+                content_len_hdr = resp.headers.get("content-length")
+                if content_len_hdr and content_len_hdr.isdigit() and int(content_len_hdr) > max_bytes:
+                    raise ReconcileXError(
+                        "FILE_TOO_LARGE_413", "API response exceeds MAX_UPLOAD_BYTES", status_code=413
+                    )
+                ctype = (resp.headers.get("content-type") or "").lower()
+                for chunk in resp.iter_bytes(chunk_size=_STREAM_CHUNK_BYTES):
+                    if not chunk:
+                        continue
+                    total += len(chunk)
+                    if total > max_bytes:
+                        raise ReconcileXError(
+                            "FILE_TOO_LARGE_413", "API response exceeds MAX_UPLOAD_BYTES", status_code=413
+                        )
+                    chunks.append(chunk)
+        raw_content = b"".join(chunks)
 
-        ctype = (resp.headers.get("content-type") or "").lower()
         if "text/csv" in ctype:
-            rows_cnt = max(resp.text.count("\n") - 1, 0)
+            decoded = raw_content.decode("utf-8-sig", errors="replace")
+            rows_cnt = max(decoded.count("\n") - 1, 0)
             fname = f"api_pull_{biz_date_start}_{cursor or 'p1'}.csv"
-            return ApiPageResult(file_name=fname, content_bytes=resp.content, next_cursor=None, record_count=rows_cnt)
+            return ApiPageResult(file_name=fname, content_bytes=raw_content, next_cursor=None, record_count=rows_cnt)
 
-        payload = resp.json()
+        payload = json.loads(raw_content.decode("utf-8-sig"), parse_float=str, parse_int=str)
         if isinstance(payload, list):
             records = payload
             next_cur = None

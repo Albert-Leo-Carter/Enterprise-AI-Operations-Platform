@@ -8,13 +8,14 @@ from typing import Any
 from uuid import UUID
 
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from app.core.audit import write_audit_log
 from app.core.decimal_utils import ZERO_DECIMAL, format_money, quantize_money
 from app.core.exceptions import ConflictError, NotFoundError
-from app.core.tenant import apply_sync_rls_context
+from app.core.tenant import apply_for_update_if_supported, apply_sync_rls_context
 from app.models.batch_ops import BatchResolution
 from app.models.carryover import CrossPeriodCarryover
 from app.models.exception import ExceptionResolution, ReconciliationException
@@ -141,11 +142,14 @@ async def open_carryover_for_verified_exception_async(
     pair_scope, anchor_side, waiting_side, anchor_ds_id, waiting_ds_id, origin_tx_id = resolved
 
     existing = await session.scalar(
-        select(CrossPeriodCarryover).where(
-            CrossPeriodCarryover.tenant_id == tenant_id,
-            CrossPeriodCarryover.origin_tx_id == origin_tx_id,
-            CrossPeriodCarryover.pair_scope == pair_scope,
-            CrossPeriodCarryover.status == "OPEN_CARRYOVER",
+        apply_for_update_if_supported(
+            select(CrossPeriodCarryover).where(
+                CrossPeriodCarryover.tenant_id == tenant_id,
+                CrossPeriodCarryover.origin_tx_id == origin_tx_id,
+                CrossPeriodCarryover.pair_scope == pair_scope,
+                CrossPeriodCarryover.status == "OPEN_CARRYOVER",
+            ),
+            session,
         )
     )
     if existing is not None:
@@ -209,11 +213,14 @@ def open_carryover_for_verified_exception_sync(
     pair_scope, anchor_side, waiting_side, anchor_ds_id, waiting_ds_id, origin_tx_id = resolved
 
     existing = session.scalar(
-        select(CrossPeriodCarryover).where(
-            CrossPeriodCarryover.tenant_id == tenant_id,
-            CrossPeriodCarryover.origin_tx_id == origin_tx_id,
-            CrossPeriodCarryover.pair_scope == pair_scope,
-            CrossPeriodCarryover.status == "OPEN_CARRYOVER",
+        apply_for_update_if_supported(
+            select(CrossPeriodCarryover).where(
+                CrossPeriodCarryover.tenant_id == tenant_id,
+                CrossPeriodCarryover.origin_tx_id == origin_tx_id,
+                CrossPeriodCarryover.pair_scope == pair_scope,
+                CrossPeriodCarryover.status == "OPEN_CARRYOVER",
+            ),
+            session,
         )
     )
     if existing is not None:
