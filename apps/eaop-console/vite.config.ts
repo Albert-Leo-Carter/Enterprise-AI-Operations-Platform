@@ -12,6 +12,7 @@ export default defineConfig(({ mode }) => {
   const ragTarget = env.VITE_RAG_PROXY_TARGET || 'http://127.0.0.1:8098'
   const obsTarget = env.VITE_OBS_PROXY_TARGET || 'http://127.0.0.1:8099'
   const wfTarget = env.VITE_WF_PROXY_TARGET || 'http://127.0.0.1:8094'
+  const dataTarget = env.VITE_DATA_PROXY_TARGET || 'http://127.0.0.1:8093'
 
   return {
     plugins: [vue()],
@@ -68,6 +69,11 @@ export default defineConfig(({ mode }) => {
           target: wfTarget,
           changeOrigin: true,
           rewrite: (p) => p.replace(/^\/wf-api/, ''),
+        },
+        '/data-api': {
+          target: dataTarget,
+          changeOrigin: true,
+          rewrite: (p) => p.replace(/^\/data-api/, ''),
         },
       },
     },
