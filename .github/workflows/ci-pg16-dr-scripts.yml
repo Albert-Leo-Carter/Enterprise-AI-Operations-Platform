@@ -34,7 +34,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install test dependencies
-        run: pip install pytest pyyaml
+        run: pip install pytest pyyaml cryptography pydantic pydantic-settings
       - name: Run full tests/scripts/ suite (C3-01..04 + C2R + INT-01 + CON-01 gates)
         run: pytest -v -rs tests/scripts/
       - name: Live PG16 container end-to-end backup -> restore_verify with built-in SQL assertions
