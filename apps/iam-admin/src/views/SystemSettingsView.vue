@@ -83,7 +83,7 @@
               </div>
             </div>
             <el-button
-              v-if="auth.hasPermission('iam:platform:manage_keys') && !auth.isSupervisory"
+              v-if="auth.hasPermission('iam:platform:manage_apps') && !auth.isSupervisory"
               type="warning"
               :loading="rotatingKey"
               @click="handleRotateKey"
@@ -263,7 +263,7 @@ const loading = ref(false)
 const tenantInfo = ref<TenantSummary | null>(null)
 const tenantForm = reactive({ name: '', policyJson: '{}' })
 const savingTenant = ref(false)
-const canWriteTenant = computed(() => auth.hasPermission('iam:tenant:write') && !auth.isSupervisory)
+const canWriteTenant = computed(() => auth.hasPermission('iam:tenant:manage') && !auth.isSupervisory)
 
 const jwksKeys = ref<Array<Record<string, unknown>>>([])
 const rotatingKey = ref(false)

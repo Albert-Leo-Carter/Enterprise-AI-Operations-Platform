@@ -49,6 +49,7 @@ class ReconTxRecord:
     counterparty_id: str | None
     duplicate_flag: str  # NONE | EXACT_DUP | KEY_CONFLICT
     system_type: str
+    currency: str = "CNY"
 
 
 @dataclass(frozen=True)
@@ -114,6 +115,7 @@ class CarryoverCandidate:
     anchor_status: str
     origin_biz_date: date
     target_settle_date: date
+    currency: str = "CNY"
 
 
 @dataclass(frozen=True, slots=True)
@@ -215,6 +217,7 @@ def _register_tx_table(
         "business_key": pa.array([r.business_key for r in records], type=pa.string()),
         "parent_business_key": pa.array([r.parent_business_key for r in records], type=pa.string()),
         "external_ref_key": pa.array([r.external_ref_key for r in records], type=pa.string()),
+        "currency": pa.array([(r.currency or "CNY").upper()[:3] for r in records], type=pa.string()),
     }
     if include_amounts:
         dec_type = pa.decimal128(18, 4)
@@ -383,11 +386,14 @@ def _settle_open_carryovers_stage(
         min_date = co.origin_biz_date - timedelta(days=lookback)
         max_date = co.target_settle_date
 
+        co_currency = (co.currency or "CNY").upper()[:3]
         key_matches: list[ReconTxRecord] = []
         seen_tx_ids: set[UUID] = set()
         for k in co_keys:
             for tx in target_idx.get(k, ()):
                 if tx.id in seen_tx_ids or tx.id not in target_pool:
+                    continue
+                if (tx.currency or "CNY").upper()[:3] != co_currency:
                     continue
                 if tx.biz_date < min_date or tx.biz_date > max_date:
                     continue
@@ -596,26 +602,26 @@ def _reconcile_two_way(
             rows_s1 = con.execute(
                 f"""
                 WITH lk AS (
-                    SELECT id, {l_key_expr} AS jk
+                    SELECT id, {l_key_expr} AS jk, currency
                     FROM u_left_s1 l
                     WHERE {l_key_expr} IS NOT NULL
                 ),
                 rk AS (
-                    SELECT id, {r_key_expr} AS jk
+                    SELECT id, {r_key_expr} AS jk, currency
                     FROM u_right_s1 r
                     WHERE {r_key_expr} IS NOT NULL
                 ),
                 l_uniq AS (
-                    SELECT jk, MIN(id) AS id
-                    FROM lk GROUP BY jk HAVING COUNT(*) = 1
+                    SELECT jk, currency, MIN(id) AS id
+                    FROM lk GROUP BY jk, currency HAVING COUNT(*) = 1
                 ),
                 r_uniq AS (
-                    SELECT jk, MIN(id) AS id
-                    FROM rk GROUP BY jk HAVING COUNT(*) = 1
+                    SELECT jk, currency, MIN(id) AS id
+                    FROM rk GROUP BY jk, currency HAVING COUNT(*) = 1
                 )
                 SELECT l_uniq.jk, l_uniq.id, r_uniq.id
                 FROM l_uniq
-                JOIN r_uniq ON l_uniq.jk = r_uniq.jk
+                JOIN r_uniq ON l_uniq.jk = r_uniq.jk AND l_uniq.currency = r_uniq.currency
                 """
             ).fetchall()
             con.unregister("u_left_s1")
@@ -708,45 +714,46 @@ def _reconcile_two_way(
             r_agg_rows = con.execute(
                 f"""
                 WITH lk AS (
-                    SELECT id, NULLIF(l.{s2_left_field}, '') AS jk, amount
+                    SELECT id, NULLIF(l.{s2_left_field}, '') AS jk, currency, amount
                     FROM u_left_s2 l
                     WHERE NULLIF(l.{s2_left_field}, '') IS NOT NULL
                 ),
                 l_uniq AS (
-                    SELECT jk, MIN(id) AS left_id, MIN(amount) AS left_amt
-                    FROM lk GROUP BY jk HAVING COUNT(*) = 1
+                    SELECT jk, currency, MIN(id) AS left_id, MIN(amount) AS left_amt
+                    FROM lk GROUP BY jk, currency HAVING COUNT(*) = 1
                 ),
                 r_agg AS (
                     SELECT NULLIF(r.{s2_right_field}, '') AS jk,
+                           currency,
                            COUNT(*) AS r_cnt,
                            CAST(SUM(r.amount) AS DECIMAL(18, 4)) AS r_sum
                     FROM u_right_s2 r
                     WHERE NULLIF(r.{s2_right_field}, '') IS NOT NULL
-                    GROUP BY jk
+                    GROUP BY jk, currency
                     HAVING COUNT(*) >= 2
                 )
-                SELECT l_uniq.jk, l_uniq.left_id,
+                SELECT l_uniq.jk, l_uniq.currency, l_uniq.left_id,
                        CAST(l_uniq.left_amt AS VARCHAR),
                        CAST(r_agg.r_sum AS VARCHAR),
                        CAST((l_uniq.left_amt - r_agg.r_sum) AS VARCHAR)
                 FROM l_uniq
-                JOIN r_agg ON l_uniq.jk = r_agg.jk
+                JOIN r_agg ON l_uniq.jk = r_agg.jk AND l_uniq.currency = r_agg.currency
                 """
             ).fetchall()
             con.unregister("u_left_s2")
             con.unregister("u_right_s2")
 
-            right_by_key: dict[str, list[ReconTxRecord]] = defaultdict(list)
+            right_by_key: dict[tuple[str, str], list[ReconTxRecord]] = defaultdict(list)
             for rr in right_pool.values():
                 rv = _extract_join_value(rr, s2_right_field)
                 if rv:
-                    right_by_key[rv].append(rr)
+                    right_by_key[(rv, (rr.currency or "CNY").upper()[:3])].append(rr)
 
-            for jk, lid_s, l_amt_s, r_sum_s, diff_s in r_agg_rows:
+            for jk, ccy, lid_s, l_amt_s, r_sum_s, diff_s in r_agg_rows:
                 lid = UUID(lid_s)
                 if lid not in left_pool:
                     continue
-                r_group = [rr for rr in right_by_key.get(jk, []) if rr.id in right_pool]
+                r_group = [rr for rr in right_by_key.get((jk, ccy), []) if rr.id in right_pool]
                 if len(r_group) < 2:
                     continue
                 l_rec = left_pool.pop(lid)
@@ -829,44 +836,45 @@ def _reconcile_two_way(
                 f"""
                 WITH l_agg AS (
                     SELECT NULLIF(l.{s3_left_field}, '') AS jk,
+                           currency,
                            COUNT(*) AS l_cnt,
                            CAST(SUM(l.amount) AS DECIMAL(18, 4)) AS l_sum
                     FROM u_left_s3 l
                     WHERE NULLIF(l.{s3_left_field}, '') IS NOT NULL
-                    GROUP BY jk
+                    GROUP BY jk, currency
                     HAVING COUNT(*) >= 2
                 ),
                 rk AS (
-                    SELECT id, NULLIF(r.{s3_right_field}, '') AS jk, amount
+                    SELECT id, NULLIF(r.{s3_right_field}, '') AS jk, currency, amount
                     FROM u_right_s3 r
                     WHERE NULLIF(r.{s3_right_field}, '') IS NOT NULL
                 ),
                 r_uniq AS (
-                    SELECT jk, MIN(id) AS right_id, MIN(amount) AS right_amt
-                    FROM rk GROUP BY jk HAVING COUNT(*) = 1
+                    SELECT jk, currency, MIN(id) AS right_id, MIN(amount) AS right_amt
+                    FROM rk GROUP BY jk, currency HAVING COUNT(*) = 1
                 )
-                SELECT l_agg.jk, r_uniq.right_id,
+                SELECT l_agg.jk, l_agg.currency, r_uniq.right_id,
                        CAST(l_agg.l_sum AS VARCHAR),
                        CAST(r_uniq.right_amt AS VARCHAR),
                        CAST((l_agg.l_sum - r_uniq.right_amt) AS VARCHAR)
                 FROM l_agg
-                JOIN r_uniq ON l_agg.jk = r_uniq.jk
+                JOIN r_uniq ON l_agg.jk = r_uniq.jk AND l_agg.currency = r_uniq.currency
                 """
             ).fetchall()
             con.unregister("u_left_s3")
             con.unregister("u_right_s3")
 
-            left_by_key: dict[str, list[ReconTxRecord]] = defaultdict(list)
+            left_by_key: dict[tuple[str, str], list[ReconTxRecord]] = defaultdict(list)
             for ll in left_pool.values():
                 lv = _extract_join_value(ll, s3_left_field)
                 if lv:
-                    left_by_key[lv].append(ll)
+                    left_by_key[(lv, (ll.currency or "CNY").upper()[:3])].append(ll)
 
-            for jk, rid_s, l_sum_s, r_amt_s, diff_s in l_agg_rows:
+            for jk, ccy, rid_s, l_sum_s, r_amt_s, diff_s in l_agg_rows:
                 rid = UUID(rid_s)
                 if rid not in right_pool:
                     continue
-                l_group = [ll for ll in left_by_key.get(jk, []) if ll.id in left_pool]
+                l_group = [ll for ll in left_by_key.get((jk, ccy), []) if ll.id in left_pool]
                 if len(l_group) < 2:
                     continue
                 r_rec = right_pool.pop(rid)
@@ -947,17 +955,18 @@ def _reconcile_two_way(
     # --- Stage 4: Optional constrained subset-sum candidate matching (NEVER auto-closed!) ---
     s4_candidates = 0
     if rule.enable_subset_match and left_pool and right_pool:
-        left_by_cp: dict[str, list[ReconTxRecord]] = defaultdict(list)
+        left_by_cp: dict[tuple[str, str], list[ReconTxRecord]] = defaultdict(list)
         for ll in left_pool.values():
             if ll.counterparty_id:
-                left_by_cp[ll.counterparty_id].append(ll)
+                left_by_cp[(ll.counterparty_id, (ll.currency or "CNY").upper()[:3])].append(ll)
         max_delta = timedelta(hours=24)
         for r_rec in list(right_pool.values()):
             if not r_rec.counterparty_id:
                 continue
+            r_ccy = (r_rec.currency or "CNY").upper()[:3]
             window_cands = [
                 ll
-                for ll in left_by_cp.get(r_rec.counterparty_id, ())
+                for ll in left_by_cp.get((r_rec.counterparty_id, r_ccy), ())
                 if ll.id in left_pool and abs(ll.biz_time - r_rec.biz_time) <= max_delta
             ]
             if len(window_cands) < 2 or len(window_cands) > 15:
@@ -1015,6 +1024,8 @@ def _reconcile_two_way(
                     )
                 )
             else:
+                # RX02: Decouple multi-solution ambiguity hint from diff accounting;
+                # r_rec and window_cands stay in pools and are accounted ONCE in Stage 5.
                 res.exceptions.append(
                     ExceptionDraft(
                         id=generate_uuid7(),
@@ -1029,12 +1040,15 @@ def _reconcile_two_way(
                             right_side_label=right_side_label,
                         ),
                         expected_amount=ZERO_DECIMAL,
-                        actual_amount=r_rec.amount,
-                        diff_amount=quantize_money(-r_rec.amount),
+                        actual_amount=ZERO_DECIMAL,
+                        diff_amount=ZERO_DECIMAL,
                         diff_detail={
                             "reason": "Multiple subset-sum combinations match target amount",
                             "counterparty_id": r_rec.counterparty_id,
+                            "currency": (r_rec.currency or "CNY").upper()[:3],
                             "solution_count": len(solutions),
+                            "candidate_right_amount": format_money(r_rec.amount),
+                            "counts_toward_diff": False,
                         },
                     )
                 )
@@ -1073,11 +1087,14 @@ def _reconcile_two_way(
     max_days = max(rule.cross_period_days, 0)
 
     for l_rec in left_pool.values():
+        l_ccy = (l_rec.currency or "CNY").upper()[:3]
         cross_hits = [
             ar
             for ar in adj_r_by_key.get(l_rec.business_key, [])
             + (adj_r_by_key.get(l_rec.external_ref_key, []) if l_rec.external_ref_key else [])
-            if abs((ar.biz_date - l_rec.biz_date).days) <= max_days and abs(ar.amount - l_rec.amount) <= tol
+            if (ar.currency or "CNY").upper()[:3] == l_ccy
+            and abs((ar.biz_date - l_rec.biz_date).days) <= max_days
+            and abs(ar.amount - l_rec.amount) <= tol
         ]
         if cross_hits:
             s5_cross += 1
@@ -1135,6 +1152,7 @@ def _reconcile_two_way(
                 emit_three_way_keys[l_rec.business_key] = (l_rec.standard_status, "MISSING")
 
     for r_rec in right_pool.values():
+        r_ccy = (r_rec.currency or "CNY").upper()[:3]
         keys_to_check = [r_rec.business_key]
         if r_rec.parent_business_key:
             keys_to_check.append(r_rec.parent_business_key)
@@ -1142,7 +1160,9 @@ def _reconcile_two_way(
             al
             for k in keys_to_check
             for al in adj_l_by_key.get(k, [])
-            if abs((al.biz_date - r_rec.biz_date).days) <= max_days and abs(al.amount - r_rec.amount) <= tol
+            if (al.currency or "CNY").upper()[:3] == r_ccy
+            and abs((al.biz_date - r_rec.biz_date).days) <= max_days
+            and abs(al.amount - r_rec.amount) <= tol
         ]
         if cross_hits:
             s5_cross += 1
@@ -1196,7 +1216,24 @@ def _reconcile_two_way(
             )
 
     res.stage_stats["S5_UNMATCHED"] = {"cross_period": s5_cross, "missing": s5_missing}
-    res.net_diff_amount = quantize_money(sum((e.diff_amount for e in res.exceptions), ZERO_DECIMAL))
+
+    # RX02: Verify every transaction ID is counted at most once across diff-bearing exceptions
+    seen_diff_tx_ids: set[str] = set()
+    net_diff_acc = ZERO_DECIMAL
+    for e in res.exceptions:
+        if (e.diff_detail or {}).get("counts_toward_diff") is False:
+            if e.diff_amount != ZERO_DECIMAL:
+                raise ValueError(
+                    f"Non-diff advisory exception {e.exception_type} must have diff_amount == 0"
+                )
+            continue
+        for side in ("left", "right", "third"):
+            for tx_id_s in e.related_tx_ids.get(side, []):
+                if tx_id_s in seen_diff_tx_ids:
+                    raise ValueError(f"Transaction {tx_id_s} double-counted in diff exceptions")
+                seen_diff_tx_ids.add(tx_id_s)
+        net_diff_acc += e.diff_amount
+    res.net_diff_amount = quantize_money(net_diff_acc)
     return res
 
 

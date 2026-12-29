@@ -74,6 +74,8 @@ from app.models.platform import IAMPermission, IAMTenant, IAMTenantApplication, 
 from app.models.rbac import IAMRole, IAMRolePermission, IAMUserRole  # noqa: E402
 from app.models.session import IAMRefreshSession  # noqa: E402
 
+RECONCILEX_GRANT_SOURCE = "RECONCILEX_SYNC"
+
 
 def _resolve_allowed_tenants(allowed_tenant_codes: list[str] | None) -> set[str] | None:
     if allowed_tenant_codes is not None:
@@ -593,7 +595,9 @@ async def _sync_from_reconcilex_with_engine(
                         )
                     )
 
-                # Synchronize tenant-wide role bindings (`org_scope_key == "*"`) idempotently: add new, revoke removed
+                # Synchronize tenant-wide role bindings (`org_scope_key == "*"`) idempotently:
+                # IAM03: Track grant_source so re-runs ONLY revoke bindings previously granted by RECONCILEX_SYNC,
+                # preserving independent MANUAL / PERSONNEL_CHANGE role assignments in IAM.
                 existing_star_bindings = (
                     await session.execute(
                         select(IAMUserRole).where(
@@ -617,25 +621,66 @@ async def _sync_from_reconcilex_with_engine(
                                 org_unit_id=None,
                                 org_scope_key="*",
                                 data_scope="ALL_TENANT",
+                                grant_source=RECONCILEX_GRANT_SOURCE,
                             )
                         )
                         synced_bindings += 1
                         tenant_metrics[tid]["synced_role_bindings"] += 1
                         bindings_changed = True
 
-                removed_role_ids = [rid for rid in existing_by_role_id if rid not in desired_role_ids]
+                removed_role_ids = [
+                    rid
+                    for rid, binding in existing_by_role_id.items()
+                    if rid not in desired_role_ids and binding.grant_source == RECONCILEX_GRANT_SOURCE
+                ]
                 if removed_role_ids:
                     await session.execute(
                         delete(IAMUserRole).where(
                             IAMUserRole.tenant_id == tid,
                             IAMUserRole.user_id == user.id,
                             IAMUserRole.org_scope_key == "*",
+                            IAMUserRole.grant_source == RECONCILEX_GRANT_SOURCE,
                             IAMUserRole.role_id.in_(removed_role_ids),
                         )
                     )
                     revoked_bindings += len(removed_role_ids)
                     tenant_metrics[tid]["revoked_role_bindings"] += len(removed_role_ids)
                     bindings_changed = True
+
+                    # IAM04: Immediately bump token_version and revoke active refresh sessions on role revocation
+                    # so pre-revocation Access & Refresh tokens are rejected consistently with sync guarantees.
+                    if not any(u == user.id for u, _ in post_commit_token_versions):
+                        user.token_version += 1
+                        post_commit_token_versions.append((user.id, user.token_version))
+                    revoke_sessions = (
+                        await session.execute(
+                            select(IAMRefreshSession).where(
+                                IAMRefreshSession.tenant_id == tid,
+                                IAMRefreshSession.user_id == user.id,
+                                IAMRefreshSession.status == "ACTIVE",
+                            )
+                        )
+                    ).scalars().all()
+                    for sess_row in revoke_sessions:
+                        sess_row.status = "REVOKED"
+                        sess_row.revoked_at = now
+                        sess_row.revoke_reason = "RECONCILEX_SYNC_ROLES_REVOKED"
+                        post_commit_revoked_sids.append(sess_row.id)
+                    await record_audit_log(
+                        session,
+                        tenant_id=tid,
+                        actor_type="SYSTEM",
+                        actor_id="cli:sync_reconcilex",
+                        action="RECONCILEX_SYNC_ROLES_REVOKED",
+                        resource_type="user",
+                        resource_id=user.id,
+                        after_state={
+                            "revoked_role_count": len(removed_role_ids),
+                            "revoked_sessions": len(revoke_sessions),
+                            "token_version": user.token_version,
+                        },
+                        trace_id="cli:sync_reconcilex",
+                    )
 
                 if bindings_changed:
                     mem.authz_version += 1

@@ -78,10 +78,12 @@ async def load_short_term_session_context(
     session: AsyncSession,
     *,
     tenant_id: UUID,
+    user_id: UUID,
     agent_id: UUID,
     session_id: str | None,
+    memory_enabled: bool = True,
 ) -> str:
-    if not session_id:
+    if not memory_enabled or not session_id:
         return ""
     await apply_async_agent_rls_context(session, tenant_id)
     now = datetime.now(timezone.utc)
@@ -90,6 +92,7 @@ async def load_short_term_session_context(
             select(AgentSessionMemory)
             .where(
                 AgentSessionMemory.tenant_id == tenant_id,
+                AgentSessionMemory.user_id == user_id,
                 AgentSessionMemory.agent_id == agent_id,
                 AgentSessionMemory.memory_scope == "SHORT_TERM_SESSION",
                 AgentSessionMemory.scope_key == session_id,

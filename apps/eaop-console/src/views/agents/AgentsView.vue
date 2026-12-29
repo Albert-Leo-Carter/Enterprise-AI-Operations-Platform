@@ -137,6 +137,7 @@
               :can-run="canRun"
               :can-manage="canManage"
               @refresh="loadAll"
+              @query-change="handleRunsQueryChange"
             />
           </el-tab-pane>
 
@@ -265,8 +266,10 @@ const versions = ref<AgentVersionRecord[]>([])
 const approvals = ref<AgentApprovalRecord[]>([])
 const summary = ref<AgentObservabilitySummary | null>(null)
 const runsPage = ref<AgentRunsPage>({ items: [], total: 0, page: 1, page_size: 20 })
+const runsQuery = ref<{ page: number; page_size: number; run_id: string }>({ page: 1, page_size: 20, run_id: '' })
 const selectedAgent = ref<AgentRecord | null>(null)
 const focusedRunId = ref<string | null>(null)
+let runsRequestSeq = 0
 
 const canManage = computed(() => {
   if (auth.isSupervisory) return false
@@ -325,6 +328,27 @@ async function toggleAgentStatus(ag: AgentRecord): Promise<void> {
   }
 }
 
+async function fetchRunsPage(): Promise<void> {
+  const seq = ++runsRequestSeq
+  const res = await listAgentRunsApi({
+    page: runsQuery.value.page,
+    page_size: runsQuery.value.page_size,
+    run_id: runsQuery.value.run_id || undefined,
+  })
+  if (seq === runsRequestSeq) {
+    runsPage.value = res
+  }
+}
+
+async function handleRunsQueryChange(next: { page: number; page_size: number; run_id: string }): Promise<void> {
+  runsQuery.value = { ...next }
+  try {
+    await fetchRunsPage()
+  } catch (err) {
+    ElMessage.error(extractErrorMessage(err, '查询运行历史失败'))
+  }
+}
+
 async function handleRunCompleted(run: AgentRunRecord): Promise<void> {
   focusedRunId.value = run.id
   await loadAll()
@@ -368,10 +392,7 @@ async function loadAll(): Promise<void> {
       .catch(() => {
         tools.value = []
       }),
-    listAgentRunsApi({ page: 1, page_size: 20 })
-      .then((res) => {
-        runsPage.value = res
-      })
+    fetchRunsPage()
       .catch((e) => errs.push(`运行记录: ${extractErrorMessage(e)}`)),
     listApprovalsApi()
       .then((res) => {

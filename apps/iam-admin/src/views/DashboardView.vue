@@ -208,11 +208,12 @@ async function loadAll() {
 
     if (auth.hasPermission('iam:user:read')) {
       tasks.push(
-        listUsersApi({ page: 1, page_size: 100 }).then((res) => {
+        listUsersApi({ page: 1, page_size: 1 }).then((res) => {
           userTotal.value = res.total
-          activeUserCount.value = res.items.filter(
-            (u) => u.membership_status === 'ACTIVE' && u.user_status === 'ACTIVE'
-          ).length
+          activeUserCount.value =
+            typeof res.active_total === 'number'
+              ? res.active_total
+              : res.items.filter((u) => u.membership_status === 'ACTIVE' && u.user_status === 'ACTIVE').length
         })
       )
     } else {

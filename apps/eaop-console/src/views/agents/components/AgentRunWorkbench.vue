@@ -20,8 +20,8 @@
             />
           </el-form-item>
           <div class="row-2">
-            <el-form-item label="会话 ID (短期记忆作用域)">
-              <el-input v-model="runForm.session_id" placeholder="可选，如 sess-ops-01" />
+            <el-form-item label="会话 ID (用户独立短期记忆作用域)">
+              <el-input v-model="runForm.session_id" placeholder="自动按用户生成独立 sess-..." />
             </el-form-item>
             <el-form-item label="幂等键 (Idempotency-Key)">
               <el-input v-model="runForm.idempotency_key" placeholder="可选，防止重复提交副作用" />
@@ -37,7 +37,7 @@
               启动 Agent 执行
             </el-button>
             <el-button
-              v-if="latestRun && ['WAITING', 'FAILED', 'TIMEOUT'].includes(latestRun.status) && canRun"
+              v-if="latestRun && ['FAILED', 'TIMEOUT'].includes(latestRun.status) && canRun"
               type="warning"
               plain
               :loading="running"
@@ -94,23 +94,62 @@
           :data="approvals"
           border
           size="small"
+          row-key="id"
           class="hitl-approval-table"
           style="width: 100%"
           empty-text="当前租户暂无待处理或历史人工审批单"
         >
-          <el-table-column prop="tool_name" label="高风险工具" min-width="185">
+          <el-table-column type="expand" width="42">
+            <template #default="{ row }">
+              <div class="hitl-expand-box">
+                <div class="hitl-expand-meta">
+                  <span><strong>审批单 ID:</strong> <code>{{ row.id }}</code></span>
+                  <span><strong>关联 Run ID:</strong> <code>{{ row.run_id }}</code></span>
+                  <span><strong>发起人 (User ID):</strong> <code>{{ row.requested_by }}</code></span>
+                  <span><strong>触发节点:</strong> <code>{{ row.node_name }}</code></span>
+                </div>
+                <div class="hitl-expand-label">脱敏业务参数摘要（Proposed Action）</div>
+                <pre class="hitl-expand-json">{{ formatSanitizedActionJson(row.proposed_action) }}</pre>
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column prop="tool_name" label="高风险工具" min-width="175">
             <template #default="{ row }">
               <el-tooltip :content="row.tool_name" placement="top" :show-after="200">
                 <code class="eaop-code-pill hitl-tool-pill">{{ row.tool_name }}</code>
               </el-tooltip>
             </template>
           </el-table-column>
-          <el-table-column prop="risk_level" label="风险" width="84" align="center">
+          <el-table-column label="关联 Run / 发起人" min-width="170">
+            <template #default="{ row }">
+              <div class="hitl-id-cell">
+                <el-tooltip :content="`Run ID: ${row.run_id}`" placement="top" :show-after="200">
+                  <code class="eaop-code-pill">{{ row.run_id.slice(0, 12) }}</code>
+                </el-tooltip>
+                <el-tooltip :content="`发起人: ${row.requested_by}`" placement="top" :show-after="200">
+                  <span class="hitl-initiator">发起人: {{ row.requested_by.slice(0, 12) }}</span>
+                </el-tooltip>
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column label="业务单据 / 参数摘要" min-width="200">
+            <template #default="{ row }">
+              <el-tooltip
+                :content="summarizeProposedAction(row.proposed_action)"
+                placement="top"
+                :show-after="200"
+                popper-class="hitl-reason-tooltip"
+              >
+                <span class="hitl-reason-text">{{ summarizeProposedAction(row.proposed_action) }}</span>
+              </el-tooltip>
+            </template>
+          </el-table-column>
+          <el-table-column prop="risk_level" label="风险" width="76" align="center">
             <template #default="{ row }">
               <el-tag size="small" type="danger">{{ row.risk_level }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column prop="reason" label="拦截原因" min-width="240">
+          <el-table-column prop="reason" label="拦截原因" min-width="190">
             <template #default="{ row }">
               <el-tooltip
                 :content="row.reason || '—'"
@@ -123,9 +162,12 @@
               </el-tooltip>
             </template>
           </el-table-column>
-          <el-table-column prop="status" label="状态" width="110" align="center">
+          <el-table-column prop="status" label="状态" width="106" align="center">
             <template #default="{ row }">
-              <el-tag size="small" :type="row.status === 'APPROVED' ? 'success' : row.status === 'PENDING' ? 'warning' : 'danger'">
+              <el-tag
+                size="small"
+                :type="row.status === 'APPROVED' ? 'success' : row.status === 'PENDING' ? 'warning' : row.status === 'CANCELLED' ? 'info' : 'danger'"
+              >
                 {{ row.status }}
               </el-tag>
             </template>
@@ -158,12 +200,61 @@
 </template>
 
 <script setup lang="ts">
-import { reactive, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { reactive, ref, watch } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { cancelAgentRunApi, createAgentRunApi, resumeAgentRunApi, reviewApprovalApi } from '@/api/agentEngine'
 import { extractErrorMessage } from '@/api/client'
+import { useAuthStore } from '@/stores/auth'
 import type { AgentApprovalRecord, AgentRecord, AgentRunRecord } from '@/types/agentEngine'
 import { formatDateTime } from '@/utils/format'
+
+const SENSITIVE_KEY_RE = /(token|secret|password|passwd|api[_-]?key|authorization|credential|cookie|private[_-]?key)/i
+
+function buildUserScopedSessionId(userId?: string | null): string {
+  const userTag = (userId || 'anon').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 12) || 'anon'
+  const rand = Math.random().toString(36).slice(2, 8)
+  return `sess-${userTag}-${rand}`
+}
+
+function sanitizeValue(val: unknown): unknown {
+  if (val === null || val === undefined) return val
+  if (Array.isArray(val)) return val.map(sanitizeValue)
+  if (typeof val === 'object') {
+    const out: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      if (SENSITIVE_KEY_RE.test(k)) {
+        out[k] = '***REDACTED***'
+      } else {
+        out[k] = sanitizeValue(v)
+      }
+    }
+    return out
+  }
+  return val
+}
+
+function extractBusinessArgs(proposedAction: Record<string, unknown> | null | undefined): Record<string, unknown> {
+  if (!proposedAction || typeof proposedAction !== 'object') return {}
+  const nested = proposedAction.arguments
+  const raw = nested && typeof nested === 'object' && !Array.isArray(nested)
+    ? (nested as Record<string, unknown>)
+    : proposedAction
+  return sanitizeValue(raw) as Record<string, unknown>
+}
+
+function summarizeProposedAction(proposedAction: Record<string, unknown> | null | undefined): string {
+  const clean = extractBusinessArgs(proposedAction)
+  const entries = Object.entries(clean).filter(([k]) => !['tool_name', 'tool_call_id', 'args_sha256'].includes(k))
+  if (entries.length === 0) return '无附加业务参数'
+  return entries
+    .slice(0, 4)
+    .map(([k, v]) => `${k}=${typeof v === 'object' ? JSON.stringify(v) : String(v)}`)
+    .join(', ')
+}
+
+function formatSanitizedActionJson(proposedAction: Record<string, unknown> | null | undefined): string {
+  return JSON.stringify(sanitizeValue(proposedAction ?? {}), null, 2)
+}
 
 const props = defineProps<{
   selectedAgent: AgentRecord | null
@@ -177,13 +268,23 @@ const emit = defineEmits<{
   refresh: []
 }>()
 
+const auth = useAuthStore()
 const running = ref(false)
 const latestRun = ref<AgentRunRecord | null>(null)
 const runForm = reactive({
   prompt: '请核查当前租户业务运行摘要并给出可执行建议。',
-  session_id: 'console-sess-01',
+  session_id: buildUserScopedSessionId(auth.profile?.user_id),
   idempotency_key: '',
 })
+
+watch(
+  () => auth.profile?.user_id,
+  (uid) => {
+    if (uid) {
+      runForm.session_id = buildUserScopedSessionId(uid)
+    }
+  }
+)
 
 function statusTagType(status: string): 'success' | 'warning' | 'danger' | 'info' {
   if (status === 'SUCCEEDED') return 'success'
@@ -245,6 +346,22 @@ async function handleCancelLatest(): Promise<void> {
 }
 
 async function handleReview(ap: AgentApprovalRecord, decision: 'APPROVED' | 'REJECTED'): Promise<void> {
+  if (decision === 'APPROVED') {
+    const argSummary = summarizeProposedAction(ap.proposed_action)
+    try {
+      await ElMessageBox.confirm(
+        `工具：${ap.tool_name}（风险：${ap.risk_level}）\n关联 Run ID：${ap.run_id}\n发起人：${ap.requested_by}\n脱敏参数摘要：${argSummary}`,
+        '确认批准高风险工具执行并续跑？',
+        {
+          confirmButtonText: '确认批准并续跑',
+          cancelButtonText: '取消',
+          type: 'warning',
+        }
+      )
+    } catch {
+      return
+    }
+  }
   try {
     const res = await reviewApprovalApi(ap.id, {
       decision,
@@ -358,6 +475,46 @@ async function handleReview(ap: AgentApprovalRecord, decision: 'APPROVED' | 'REJ
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.hitl-id-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.hitl-initiator {
+  font-size: 11px;
+  color: var(--eaop-text-muted);
+}
+.hitl-expand-box {
+  padding: 10px 14px;
+  background: rgba(15, 23, 42, 0.55);
+  border-radius: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.hitl-expand-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  font-size: 12px;
+  color: var(--eaop-text-secondary);
+}
+.hitl-expand-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--eaop-primary);
+}
+.hitl-expand-json {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(2, 6, 23, 0.7);
+  border: 1px solid var(--eaop-border-subtle);
+  font-family: var(--eaop-font-mono);
+  font-size: 11.5px;
+  color: var(--eaop-text-primary);
+  overflow-x: auto;
 }
 .hitl-action-btns {
   display: inline-flex;

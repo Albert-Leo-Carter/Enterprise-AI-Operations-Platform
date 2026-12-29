@@ -484,4 +484,23 @@ async def test_three_way_erp_carryover_watchdog_expiration_and_reopen(client: As
     res_id_2 = new_res.json()["data"]["id"]
     assert (await client.post(f"/api/v1/approvals/{res_id_2}/decision", headers=l1_h, json={"decision": "APPROVED"})).status_code == 200
     assert (await client.post(f"/api/v1/approvals/{res_id_2}/decision", headers=l2_h, json={"decision": "APPROVED"})).status_code == 200
-    assert (await client.post(f"/api/v1/exceptions/{reopen_exc_id}/reverify", headers=op_h)).json()["data"]["verify_result"] == "PASSED"
+    # RX01: TRIGGER_ERP_SYNC MUST NOT pass reverify before the synced ERP fulfillment record arrives
+    rv_before_sync = (await client.post(f"/api/v1/exceptions/{reopen_exc_id}/reverify", headers=op_h)).json()["data"]
+    assert rv_before_sync["verify_result"] == "FAILED"
+    assert rv_before_sync["after_diff_amount"] == "400.0000"
+
+    # Import synced ERP fulfillment for ORD-3W-B -> reverify now recalculates to 0.0000 and PASSES
+    await _import_csv(
+        client,
+        op_h,
+        erp_ds,
+        erp_tmpl,
+        "2026-12-26",
+        "e3w_sync_b.csv",
+        "biz_id,order_id,amount,fee,net,status,biz_time\n"
+        "ERP-3W-B,ORD-3W-B,400.00,0.00,400.00,SHIPPED,2026-12-26 10:00:00\n",
+        "3w-e-sync-b",
+    )
+    rv_after_sync = (await client.post(f"/api/v1/exceptions/{reopen_exc_id}/reverify", headers=op_h)).json()["data"]
+    assert rv_after_sync["verify_result"] == "PASSED"
+    assert rv_after_sync["after_diff_amount"] == "0.0000"

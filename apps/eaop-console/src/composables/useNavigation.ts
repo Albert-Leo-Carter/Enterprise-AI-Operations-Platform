@@ -55,7 +55,7 @@ export const CONSOLE_NAV_ITEMS: readonly ConsoleNavItem[] = [
     label: '企业知识库',
     group: 'AI_HUB',
     icon: 'Collection',
-    keywords: ['rag', '知识库', 'bm25', 'milvus', 'reranker', '向量', '检索'],
+    keywords: ['rag', '知识库', 'bm25', 'milvus', 'reranker', '向量', '检索', '记忆', 'memory', '工具目录', 'tool', 'mcp'],
     badge: 'M6',
   },
   {

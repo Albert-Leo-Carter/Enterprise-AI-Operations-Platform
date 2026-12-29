@@ -85,7 +85,7 @@ export interface ModelRoutingPolicyContract {
 }
 
 // --- M4 & M5 Agent Engine & Multi-Agent Orchestration Contracts ---
-export type AgentOrchestrationMode = 'SINGLE_REACT' | 'SUPERVISOR' | 'PLANNER_EXECUTOR'
+export type AgentOrchestrationMode = 'SINGLE_REACT' | 'DAG_PIPELINE' | 'SUPERVISOR' | 'PLANNER_EXECUTOR'
 
 export interface AgentDefinitionContract {
   id: string
@@ -187,7 +187,7 @@ export interface ConsoleNavItem {
 }
 
 export interface SystemServiceHealth {
-  key: 'iam' | 'ai_platform' | 'reconcilex' | 'iam_admin'
+  key: 'iam' | 'ai_platform' | 'observability' | 'reconcilex' | 'iam_admin'
   name: string
   layer: 'L2_IAM' | 'L2_AI' | 'L3_APP' | 'L1_ADMIN'
   status: 'HEALTHY' | 'DEGRADED' | 'NOT_CONNECTED' | 'EXTERNAL_LINK'

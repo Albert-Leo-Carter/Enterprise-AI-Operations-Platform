@@ -42,6 +42,7 @@ from app.domains.rbac_service import enforce_static_sod, load_live_user_authz
 from app.domains.signing_service import issue_access_token
 from app.domains.tenant_service import ensure_platform_tenant
 from app.models.org import IAMOrgUnit, IAMTenantMembership, IAMUserOrgUnit
+from app.models.personnel_change import IAMPersonnelChangeRequest
 from app.models.platform import (
     IAMApplication,
     IAMPermission,
@@ -66,6 +67,7 @@ from app.schemas.iam import (
     TenantMembershipBrief,
     TokenPairResponse,
     UpdateUserRequest,
+    UserListPage,
     UserOrgBindingSummary,
     UserRoleBindingSummary,
     UserSummary,
@@ -664,6 +666,15 @@ async def refresh_access_token(
             await apply_async_rls_context(session, tenant.id, allow_switch=True)
         else:
             raise UnauthorizedError("Tenant membership is no longer active", code="TOKEN_REVOKED_401")
+    elif tenant.tenant_type == "SUBSIDIARY" and tenant.parent_tenant_id is not None:
+        # IAM06: Dual HQ + Subsidiary members retain switch-back entry on refresh,
+        # and automatically converge if HQ membership or switch permission was revoked.
+        has_hq = await _check_hq_switch_authority(
+            session, hq_tenant_id=tenant.parent_tenant_id, user_id=user.id
+        )
+        await apply_async_rls_context(session, tenant.id, allow_switch=True)
+        if has_hq:
+            hq_tid = tenant.parent_tenant_id
 
     # IAM-04: Atomic conditional transition ACTIVE -> ROTATED (paired with PG FOR UPDATE lock above)
     # guarantees at most ONE concurrent refresh request can ever win one-time rotation.
@@ -877,15 +888,18 @@ async def get_current_profile(session: AsyncSession, *, ctx: IdentityContext) ->
     enabled_apps = await _enabled_apps_for_tenant(session, tenant.id)
     orgs = await _load_user_orgs(session, tenant.id, user.id)
     primary_org_id = next((o.org_unit_id for o in orgs if o.is_primary), None)
-    has_hq_switch = bool(
-        ctx.hq_tenant_id
-        or (tenant.tenant_type == "GROUP_HQ" and "iam:group:switch_subsidiary" in ctx.permissions)
-    )
-    effective_hq_tid = (
-        tenant.id
-        if (tenant.tenant_type == "GROUP_HQ" and "iam:group:switch_subsidiary" in ctx.permissions)
-        else ctx.hq_tenant_id
-    )
+    if tenant.tenant_type == "GROUP_HQ" and "iam:group:switch_subsidiary" in ctx.permissions:
+        has_hq_switch = True
+        effective_hq_tid: UUID | None = tenant.id
+    elif tenant.tenant_type == "SUBSIDIARY" and tenant.parent_tenant_id is not None:
+        has_hq_switch = await _check_hq_switch_authority(
+            session, hq_tenant_id=tenant.parent_tenant_id, user_id=user.id
+        )
+        await apply_async_rls_context(session, tenant.id, allow_switch=True)
+        effective_hq_tid = tenant.parent_tenant_id if has_hq_switch else None
+    else:
+        has_hq_switch = bool(ctx.hq_tenant_id)
+        effective_hq_tid = ctx.hq_tenant_id
     avail = await _build_available_tenants(
         session,
         current_tenant=tenant,
@@ -1038,7 +1052,7 @@ async def list_tenant_users(
     org_unit_id: UUID | None = None,
     page: int = 1,
     page_size: int = 20,
-) -> PaginatedData[UserSummary]:
+) -> UserListPage:
     page = max(page, 1)
     page_size = min(max(page_size, 1), 100)
 
@@ -1064,7 +1078,7 @@ async def list_tenant_users(
             select(IAMOrgUnit).where(IAMOrgUnit.tenant_id == tenant_id, IAMOrgUnit.id == org_unit_id)
         )
         if not org:
-            return PaginatedData(items=[], total=0, page=page, page_size=page_size)
+            return UserListPage(items=[], total=0, active_total=0, page=page, page_size=page_size)
         sub_user_ids = select(IAMUserOrgUnit.user_id).join(
             IAMOrgUnit, IAMOrgUnit.id == IAMUserOrgUnit.org_unit_id
         ).where(
@@ -1076,11 +1090,12 @@ async def list_tenant_users(
 
     all_rows = (await session.execute(stmt.order_by(IAMUser.created_at.desc()))).all()
     total = len(all_rows)
+    active_total = sum(1 for u, m in all_rows if u.status == "ACTIVE" and m.status == "ACTIVE")
     sliced = all_rows[(page - 1) * page_size : page * page_size]
     items = [
         await _build_user_summary(session, tenant_id=tenant_id, user=u, membership=m) for u, m in sliced
     ]
-    return PaginatedData(items=items, total=total, page=page, page_size=page_size)
+    return UserListPage(items=items, total=total, active_total=active_total, page=page, page_size=page_size)
 
 
 _DATA_SCOPE_RANK: dict[str, int] = {
@@ -1476,6 +1491,7 @@ async def update_tenant_user(
         user.display_name = payload.display_name.strip()
     if payload.employee_no is not None:
         membership.employee_no = payload.employee_no.strip() or None
+    cancelled_pcr_ids: list[str] = []
     if payload.membership_status is not None:
         membership.status = payload.membership_status
         membership.authz_version += 1
@@ -1496,6 +1512,32 @@ async def update_tenant_user(
                 s.revoke_reason = "MEMBERSHIP_DEACTIVATED"
                 revoke_session_id(s.id)
 
+            # IAM01: Automatically cancel any PENDING personnel change requests involving this member
+            # so stale tickets cannot later resurrect a SUSPENDED/REMOVED member.
+            pending_pcrs = (
+                await session.execute(
+                    select(IAMPersonnelChangeRequest).where(
+                        IAMPersonnelChangeRequest.target_user_id == user.id,
+                        IAMPersonnelChangeRequest.status == "PENDING",
+                        or_(
+                            IAMPersonnelChangeRequest.source_tenant_id == ctx.tenant_id,
+                            IAMPersonnelChangeRequest.target_tenant_id == ctx.tenant_id,
+                        ),
+                    )
+                )
+            ).scalars().all()
+            for pcr in pending_pcrs:
+                await apply_async_rls_context(session, pcr.hq_tenant_id, allow_switch=True)
+                pcr.status = "CANCELLED"
+                pcr.reviewed_by = ctx.user_id
+                pcr.reviewed_at = now
+                pcr.review_comment = (
+                    f"Auto-cancelled because member status changed to {payload.membership_status}"
+                )
+                cancelled_pcr_ids.append(str(pcr.id))
+            if pending_pcrs:
+                await apply_async_rls_context(session, ctx.tenant_id, allow_switch=True)
+
     await session.flush()
     invalidate_tenant_authz_cache(ctx.tenant_id, user.id)
     await record_audit_log(
@@ -1509,6 +1551,7 @@ async def update_tenant_user(
             "display_name": user.display_name,
             "employee_no": membership.employee_no,
             "membership_status": membership.status,
+            "cancelled_personnel_change_ids": cancelled_pcr_ids,
         },
     )
     await session.commit()

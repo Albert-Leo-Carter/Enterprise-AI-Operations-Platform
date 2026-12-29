@@ -669,6 +669,7 @@ async def stream_chat_completion(
 
     usage = TokenUsage(input_tokens=_estimate_input_tokens(messages), output_tokens=0)
     emitted_chars = 0
+    saw_any_output = False
     final_status = "SUCCESS"
     err_cat: str | None = None
     err_msg: str | None = None
@@ -696,10 +697,14 @@ async def stream_chat_completion(
                 break
 
             if evt.event == "content_delta":
-                emitted_chars += len(str(evt.data.get("delta") or ""))
+                delta_text = str(evt.data.get("delta") or "")
+                if delta_text:
+                    saw_any_output = True
+                    emitted_chars += len(delta_text)
                 yield _format_sse("content_delta", evt.data)
             elif evt.event == "usage":
                 saw_explicit_usage = True
+                saw_any_output = True
                 usage = TokenUsage(
                     input_tokens=int(evt.data.get("input_tokens", usage.input_tokens) or 0),
                     output_tokens=int(evt.data.get("output_tokens", 0) or 0),
@@ -752,13 +757,17 @@ async def stream_chat_completion(
             {"request_id": request_id, "category": err_cat, "message": err_msg},
         )
     finally:
-        # Always compute final usage (estimating partial output on abrupt disconnect/error) and persist ledger!
+        # AI05: Distinguish pre-output upstream rejection (zero tokens / zero cost, preserve budget)
+        # from mid-stream disconnect/error after partial output (account partial tokens).
         if not saw_explicit_usage:
-            usage = TokenUsage(
-                input_tokens=usage.input_tokens,
-                output_tokens=max(0, (emitted_chars + 3) // 4),
-                cached_tokens=0,
-            )
+            if final_status != "SUCCESS" and not saw_any_output:
+                usage = TokenUsage(input_tokens=0, output_tokens=0, cached_tokens=0)
+            else:
+                usage = TokenUsage(
+                    input_tokens=usage.input_tokens,
+                    output_tokens=max(0, (emitted_chars + 3) // 4),
+                    cached_tokens=0,
+                )
         duration_ms = int((time.perf_counter() - t0) * 1000)
         cost = calculate_exact_cost(
             input_tokens=usage.input_tokens,

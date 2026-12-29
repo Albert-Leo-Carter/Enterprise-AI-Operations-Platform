@@ -8,6 +8,9 @@ export default defineConfig(({ mode }) => {
   const keepPrefix = env.VITE_IAM_PROXY_KEEP_PREFIX === 'true'
   const aiTarget = env.VITE_AI_PROXY_TARGET || 'http://127.0.0.1:8095'
   const agentTarget = env.VITE_AGENT_PROXY_TARGET || 'http://127.0.0.1:8096'
+  const orchTarget = env.VITE_ORCH_PROXY_TARGET || 'http://127.0.0.1:8097'
+  const ragTarget = env.VITE_RAG_PROXY_TARGET || 'http://127.0.0.1:8098'
+  const obsTarget = env.VITE_OBS_PROXY_TARGET || 'http://127.0.0.1:8099'
 
   return {
     plugins: [vue()],
@@ -44,6 +47,21 @@ export default defineConfig(({ mode }) => {
           target: agentTarget,
           changeOrigin: true,
           rewrite: (p) => p.replace(/^\/agent-api/, ''),
+        },
+        '/orch-api': {
+          target: orchTarget,
+          changeOrigin: true,
+          rewrite: (p) => p.replace(/^\/orch-api/, ''),
+        },
+        '/rag-api': {
+          target: ragTarget,
+          changeOrigin: true,
+          rewrite: (p) => p.replace(/^\/rag-api/, ''),
+        },
+        '/obs-api': {
+          target: obsTarget,
+          changeOrigin: true,
+          rewrite: (p) => p.replace(/^\/obs-api/, ''),
         },
       },
     },

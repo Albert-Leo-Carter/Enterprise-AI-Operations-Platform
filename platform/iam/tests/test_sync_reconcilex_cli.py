@@ -206,7 +206,7 @@ async def test_sync_reconcilex_dry_run_idempotency_deactivation_role_revoke_and_
             )
             assert set(tok["profile"]["roles"]) == {"OPS_VIEWER", "RECON_OPERATOR"}
 
-            # 4. Revoke OPS_VIEWER in ReconcileX and re-sync -> role revoked in IAM
+            # 4. Revoke OPS_VIEWER in ReconcileX and re-sync -> role revoked, token_version bumped, old tokens rejected (IAM04)
             with eng.begin() as conn:
                 conn.execute(
                     text("DELETE FROM user_roles WHERE user_id = :uid AND role_id = :rid"),
@@ -218,6 +218,13 @@ async def test_sync_reconcilex_dry_run_idempotency_deactivation_role_revoke_and_
                 hq_tenant_code="group_hq",
             )
             assert r3["revoked_role_bindings"] == 1
+            assert (await client.get("/api/v1/auth/me", headers=auth_headers(tok["access_token"]))).status_code == 401
+            assert (
+                await client.post("/api/v1/auth/refresh", json={"refresh_token": tok["refresh_token"]})
+            ).status_code == 401
+            tok = await login_and_get_tokens(
+                client, tenant_code="sync_sub_a", identifier="op@sync-a.test", password="SyncIdemPass123!"
+            )
             me_after_revoke = await client.get("/api/v1/auth/me", headers=auth_headers(tok["access_token"]))
             assert me_after_revoke.status_code == 200
             assert me_after_revoke.json()["data"]["roles"] == ["RECON_OPERATOR"]

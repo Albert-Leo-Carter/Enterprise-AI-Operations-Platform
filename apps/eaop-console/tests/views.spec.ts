@@ -54,11 +54,11 @@ describe('EAOP Console Core Views & Honest Data Compliance', () => {
     expect(disabledBtns.length).toBe(4)
   })
 
-  it('defaults Multi-Agent Monitor to honest unlinked M5 empty state and toggles interactive schema preview', async () => {
+  it('defaults Multi-Agent Monitor to honest offline state when M5 is unreachable and toggles interactive schema preview', async () => {
     const wrapper = mount(OrchestrationView, {
       global: { plugins: [ElementPlus] },
     })
-    expect(wrapper.text()).toContain('M5 LangGraph 实时流待接入')
+    expect(wrapper.text()).toContain('M5 编排服务暂未连接')
     expect(wrapper.find('svg.graph-svg').exists()).toBe(false)
 
     // Toggle explicit schema preview button

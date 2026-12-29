@@ -1,0 +1,115 @@
+name: CI - EAOP Unified AI Observability Engine (M7)
+
+on:
+  push:
+    branches: [main, develop, feature/ai-observability]
+    paths:
+      - "ai/observability/**"
+      - "shared/**"
+      - ".github/workflows/ci-observability.yml"
+  pull_request:
+    branches: [main, develop]
+    paths:
+      - "ai/observability/**"
+      - "shared/**"
+      - ".github/workflows/ci-observability.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  observability-unit-and-security:
+    name: M7 Unit, Multi-Currency Ledger, Redaction, Alerting & Eval Suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: ai/observability
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Verify Alembic 0001_init_observability upgrade, downgrade & re-upgrade
+        env:
+          MIGRATION_DATABASE_URL: sqlite:///./ci_m7_mig.db
+        run: |
+          alembic upgrade head
+          alembic downgrade base
+          alembic upgrade head
+          rm -f ci_m7_mig.db
+      - name: Run full pytest suite
+        run: pytest -v
+
+  observability-live-pg16-redis7:
+    name: M7 Live PG16 NOBYPASSRLS FORCE RLS, Append-Only, M3+M4+M5+M6+M7 Coexistence & Redis 7 Fail-Closed
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-bookworm
+        env:
+          POSTGRES_DB: eaop_ai
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_super_password_123
+        ports:
+          - 5437:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6384:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Install M3, M4, M5, M6 & M7 dependencies
+        run: |
+          pip install -r ai/model-gateway/requirements.txt
+          pip install -r ai/agent-engine/requirements.txt
+          pip install -r ai/orchestration/requirements.txt
+          pip install -r ai/rag-engine/requirements.txt
+          pip install -r ai/observability/requirements.txt
+      - name: Provision NOBYPASSRLS roles & verify M3+M4+M5+M6+M7 coexistence in eaop_ai
+        env:
+          PGPASSWORD: ci_super_password_123
+          MIGRATION_DATABASE_URL: postgresql+psycopg://eaop_ai_owner:ci_owner_pwd_123@127.0.0.1:5437/eaop_ai
+        run: |
+          psql -h 127.0.0.1 -p 5437 -U postgres -d eaop_ai -c "CREATE ROLE eaop_ai_owner LOGIN PASSWORD 'ci_owner_pwd_123' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;"
+          psql -h 127.0.0.1 -p 5437 -U postgres -d eaop_ai -c "CREATE ROLE eaop_ai_app LOGIN PASSWORD 'ci_app_pwd_123' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;"
+          psql -h 127.0.0.1 -p 5437 -U postgres -d eaop_ai -c "GRANT CREATE, USAGE ON SCHEMA public TO eaop_ai_owner; ALTER SCHEMA public OWNER TO eaop_ai_owner; GRANT USAGE ON SCHEMA public TO eaop_ai_app;"
+          (cd ai/model-gateway && alembic upgrade head)
+          (cd ai/agent-engine && alembic upgrade head)
+          (cd ai/orchestration && alembic upgrade head)
+          (cd ai/rag-engine && alembic upgrade head)
+          (cd ai/observability && alembic upgrade head)
+          psql -h 127.0.0.1 -p 5437 -U postgres -d eaop_ai -c "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO eaop_ai_app;"
+          psql -h 127.0.0.1 -p 5437 -U postgres -d eaop_ai -c "REVOKE UPDATE, DELETE ON ai_model_call_logs, ai_key_access_audits, agent_run_events, agent_tool_calls, orch_a2a_messages, orch_run_events, ai_rag_query_audits, ai_memory_audits, ai_tool_invoke_audits, ai_obs_trace_spans, ai_obs_cost_ledger, ai_obs_alert_events FROM eaop_ai_app;"
+      - name: Run live PG16 FORCE RLS, HQ Read-Only, Append-Only & Redis 7 verification
+        working-directory: ai/observability
+        env:
+          EAOP_REQUIRE_LIVE_PG16: "1"
+          AI_PG16_TEST_APP_URL: postgresql+asyncpg://eaop_ai_app:ci_app_pwd_123@127.0.0.1:5437/eaop_ai
+          AI_REDIS7_TEST_URL: redis://127.0.0.1:6384/1
+        run: pytest -v -rs tests/test_health_and_live_pg16_redis7.py
+
+  observability-docker-build-check:
+    name: M7 Non-Root Dockerfile Build Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Build non-root M7 Docker image
+        run: docker build -f ai/observability/Dockerfile -t eaop-observability-api:ci-check .

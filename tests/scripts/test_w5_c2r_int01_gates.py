@@ -69,10 +69,16 @@ def test_w5_con01_console_nginx_regex_and_security_headers() -> None:
     sec_headers = (REPO_ROOT / "apps" / "eaop-console" / "security_headers.conf").read_text(encoding="utf-8")
     dockerfile = (REPO_ROOT / "apps" / "eaop-console" / "Dockerfile").read_text(encoding="utf-8")
 
-    # Unified CON-01 regex blocks with or without trailing slash
-    expected_regex = r"^/(?:(?:iam|ai|agent)-api/)?(?:metrics|internal|api/v1/internal)(?:/|$)"
-    assert expected_regex in nginx_conf
-    pat = re.compile(expected_regex)
+    # Unified CON-01 regex blocks with or without trailing slash across all Console API prefixes
+    m = re.search(
+        r"location\s+~\s+(\^/\(\?:\(\?:[^\s{]+\)-api/\)\?\(\?:metrics\|internal\|api/v1/internal\)\(\?:/\|\$\))\s*\{\s*return\s+403;\s*\}",
+        nginx_conf,
+    )
+    assert m is not None, "Expected unified CON-01 403 regex location block in apps/eaop-console/nginx.conf"
+    actual_regex = m.group(1)
+    for prefix in ("iam", "ai", "agent", "orch", "rag", "obs"):
+        assert prefix in actual_regex, f"CON-01 regex missing '{prefix}-api' prefix: {actual_regex}"
+    pat = re.compile(actual_regex)
     for blocked in (
         "/metrics",
         "/metrics/",
@@ -86,9 +92,23 @@ def test_w5_con01_console_nginx_regex_and_security_headers() -> None:
         "/iam-api/api/v1/internal/authz",
         "/ai-api/internal",
         "/agent-api/internal",
+        "/orch-api/internal",
+        "/orch-api/api/v1/internal",
+        "/rag-api/metrics",
+        "/rag-api/internal",
+        "/obs-api/internal",
+        "/obs-api/metrics",
     ):
         assert pat.search(blocked), f"CON-01 regex must block {blocked}"
-    for allowed in ("/healthz", "/iam-api/health/ready", "/ai-api/sse-probe", "/agent-api/api/v1/agents"):
+    for allowed in (
+        "/healthz",
+        "/iam-api/health/ready",
+        "/ai-api/sse-probe",
+        "/agent-api/api/v1/agents",
+        "/orch-api/api/v1/workflows",
+        "/rag-api/api/v1/knowledge-bases",
+        "/obs-api/api/v1/overview",
+    ):
         assert not pat.search(allowed), f"CON-01 regex must NOT block {allowed}"
 
     # security_headers.conf included in server, /healthz, and /assets/

@@ -19,6 +19,7 @@ from app.schemas.exception import (
     ExceptionResolutionResponse,
     ReconciliationExceptionResponse,
     ResolutionCreate,
+    ResolutionVoidRequest,
     ReverificationRunResponse,
 )
 from app.services import batch_ops_service, exception_service
@@ -136,6 +137,29 @@ async def propose_resolution_endpoint(
         user_id=ctx.user_id,
         exception_id=exception_id,
         payload=payload,
+    )
+    return ApiResponse(data=res, trace_id=request.state.trace_id)
+
+
+@router.post(
+    "/{exception_id}/resolutions/{resolution_id}/void",
+    response_model=ApiResponse[ExceptionResolutionResponse],
+)
+async def void_resolution_endpoint(
+    request: Request,
+    exception_id: UUID,
+    resolution_id: UUID,
+    payload: ResolutionVoidRequest | None = None,
+    ctx: TenantContext = Depends(require_perm("resolution:propose")),
+    session: AsyncSession = Depends(get_tenant_db),
+) -> ApiResponse[ExceptionResolutionResponse]:
+    res = await exception_service.void_resolution(
+        session,
+        tenant_id=ctx.tenant_id,
+        user_id=ctx.user_id,
+        exception_id=exception_id,
+        resolution_id=resolution_id,
+        reason=payload.reason if payload else "Voided by operator",
     )
     return ApiResponse(data=res, trace_id=request.state.trace_id)
 
