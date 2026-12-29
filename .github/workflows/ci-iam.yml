@@ -113,5 +113,7 @@ jobs:
         run: npm ci
       - name: TypeScript typecheck
         run: npm run typecheck
+      - name: Run IAM Admin Vitest suite (CMR-W2-01)
+        run: npm test
       - name: Production build
         run: npm run build
