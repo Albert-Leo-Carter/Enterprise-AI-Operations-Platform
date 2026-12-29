@@ -583,7 +583,7 @@ onMounted(async () => {
             <option value="OPEN">待排查</option>
             <option value="AI_ANALYZED">AI 已归因</option>
             <option value="PENDING_APPROVAL">审批中</option>
-            <option value="APPROVED">已批待复核</option>
+            <option value="PENDING_REVERIFY">已批待复核</option>
             <option value="CARRIED_OVER">已转跨期挂账</option>
             <option value="CLOSED_VERIFIED">复核平账</option>
             <option value="REJECTED">审批驳回</option>
@@ -852,7 +852,7 @@ onMounted(async () => {
           {{ aiRunning ? 'AI 分析中...' : '触发 AI 归因' }}
         </button>
         <button
-          v-if="detail.exception.status === 'APPROVED' && canReverify"
+          v-if="(detail.exception.status === 'PENDING_REVERIFY' || detail.exception.status === 'APPROVED') && canReverify"
           class="btn btn-success btn-sm"
           @click="runReverify"
         >
@@ -912,12 +912,29 @@ onMounted(async () => {
           />
         </section>
 
-        <!-- Propose Resolution -->
+        <!-- Single-item Reverify Callout (RX06) -->
         <section
-          v-if="
-            detail.exception.status !== 'CLOSED_VERIFIED' &&
-            detail.exception.status !== 'CARRIED_OVER'
-          "
+          v-if="detail.exception.status === 'PENDING_REVERIFY' || detail.exception.status === 'APPROVED'"
+          class="propose-box"
+        >
+          <div class="drawer-sec-title">3. 审批已通过，待执行单笔复核平账</div>
+          <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap">
+            <span class="muted" style="font-size: 13px">
+              该异常处置单已完成分级审批；点击右侧按钮触发确定性复核引擎校验差额并闭环（重导/ERP 补推需等待新流水到账）。
+            </span>
+            <button
+              v-if="canReverify"
+              class="btn btn-success btn-sm"
+              @click="runReverify"
+            >
+              执行单笔复核平账
+            </button>
+          </div>
+        </section>
+
+        <!-- Propose Resolution (strictly limited to OPEN / AI_ANALYZED / REJECTED) -->
+        <section
+          v-if="['OPEN', 'AI_ANALYZED', 'REJECTED'].includes(detail.exception.status)"
           class="propose-box"
         >
           <div class="drawer-sec-title">3. 提交人工处置单（经分级审批后生效）</div>

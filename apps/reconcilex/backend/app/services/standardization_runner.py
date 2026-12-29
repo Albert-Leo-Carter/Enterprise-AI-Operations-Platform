@@ -201,6 +201,7 @@ def _run_batch_standardization_locked(
                 StandardizedTransaction.dedup_hash,
                 StandardizedTransaction.business_key,
                 StandardizedTransaction.trans_type,
+                StandardizedTransaction.currency,
             )
             .join(ImportBatch, ImportBatch.id == StandardizedTransaction.batch_id)
             .where(
@@ -213,11 +214,11 @@ def _run_batch_standardization_locked(
         )
 
         existing_hashes: set[str] = set()
-        existing_active_keys: set[tuple[str, str]] = set()
+        existing_active_keys: set[tuple[str, str, str]] = set()
         hist_seen = 0
-        for dh, bk, tt in session.execute(hist_stmt):
+        for dh, bk, tt, ccy in session.execute(hist_stmt):
             existing_hashes.add(dh)
-            existing_active_keys.add((bk, tt))
+            existing_active_keys.add((bk, tt, (ccy or "CNY").upper()[:3]))
             hist_seen += 1
             if hist_seen % 25_000 == 0:
                 hb.beat(stage="LOADING_HISTORY", progress_pct=30, session=session)

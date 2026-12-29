@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+from datetime import datetime, timedelta
 from decimal import Decimal
+from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
@@ -20,7 +22,7 @@ from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError, Re
 from app.core.security import acquire_distributed_lock, enforce_sod, evaluate_approval_requirements, require_permission
 from app.core.tenant import apply_for_update_if_supported, apply_sync_rls_context
 from app.db.session import SyncSessionLocal
-from app.engines.reverify.engine import verify_exception_resolution
+from app.engines.reverify.engine import EXECUTION_REQUIRED_ACTIONS, verify_exception_resolution
 from app.models.exception import (
     AiAnalysisRun,
     ApprovalRecord,
@@ -28,7 +30,7 @@ from app.models.exception import (
     ReconciliationException,
 )
 from app.models.governance import AuditLog, ReverificationRun
-from app.models.ingestion import StandardizedTransaction
+from app.models.ingestion import ImportBatch, StandardizedTransaction
 from app.models.reconciliation import ReconciliationJob
 from app.models.tenant import Tenant
 from app.schemas.exception import (
@@ -91,7 +93,12 @@ async def list_exceptions(
     if job_id:
         stmt = stmt.where(ReconciliationException.job_id == job_id)
     if status:
-        stmt = stmt.where(ReconciliationException.status == status)
+        normalized_status = status.strip().upper()
+        if normalized_status == "APPROVED":
+            # RX06: Backward-compatible alias for canonical PENDING_REVERIFY
+            stmt = stmt.where(ReconciliationException.status.in_(("PENDING_REVERIFY", "APPROVED")))
+        else:
+            stmt = stmt.where(ReconciliationException.status == normalized_status)
     if exception_type:
         stmt = stmt.where(ReconciliationException.exception_type == exception_type)
     if severity:
@@ -416,12 +423,19 @@ async def propose_resolution(
     adj = quantize_money(payload.adjustment_amount)
     diff_abs = abs(quantize_money(Decimal(str(exc.diff_amount))))
 
-    if payload.action_type in ("MANUAL_ADJUSTMENT", "WRITE_OFF_FEE") and abs(adj) > diff_abs:
-        raise ReconcileXError(
-            "VALIDATION_422",
-            f"Adjustment amount {format_money(adj)} cannot exceed exception diff {format_money(diff_abs)}",
-            status_code=422,
-        )
+    if payload.action_type in ("MANUAL_ADJUSTMENT", "WRITE_OFF_FEE"):
+        if adj == ZERO_DECIMAL:
+            raise ReconcileXError(
+                "VALIDATION_422",
+                f"{payload.action_type} requires a non-zero adjustment_amount",
+                status_code=422,
+            )
+        if abs(adj) > diff_abs:
+            raise ReconcileXError(
+                "VALIDATION_422",
+                f"Adjustment amount {format_money(adj)} cannot exceed exception diff {format_money(diff_abs)}",
+                status_code=422,
+            )
 
     req = evaluate_approval_requirements(
         action_type=payload.action_type,
@@ -711,6 +725,277 @@ async def decide_approval(
     )
 
 
+async def void_resolution(
+    session: AsyncSession,
+    *,
+    tenant_id: UUID,
+    user_id: UUID,
+    exception_id: UUID,
+    resolution_id: UUID,
+    reason: str = "Voided by operator",
+) -> ExceptionResolutionResponse:
+    """Void a PENDING_APPROVAL or APPROVED resolution and reopen the exception (RX05)."""
+    res = await session.scalar(
+        select(ExceptionResolution).where(
+            ExceptionResolution.tenant_id == tenant_id,
+            ExceptionResolution.exception_id == exception_id,
+            ExceptionResolution.id == resolution_id,
+        )
+    )
+    if not res:
+        raise NotFoundError("Resolution not found")
+    if res.status not in ("PENDING_APPROVAL", "APPROVED"):
+        raise ConflictError(f"Resolution in status '{res.status}' cannot be voided")
+
+    exc = await session.scalar(
+        select(ReconciliationException).where(
+            ReconciliationException.tenant_id == tenant_id,
+            ReconciliationException.id == exception_id,
+        )
+    )
+    if not exc:
+        raise NotFoundError("Exception not found")
+    if exc.status == "CLOSED_VERIFIED":
+        raise ConflictError("Cannot void resolution of a CLOSED_VERIFIED exception")
+
+    cas = await session.execute(
+        update(ExceptionResolution)
+        .where(
+            ExceptionResolution.id == res.id,
+            ExceptionResolution.tenant_id == tenant_id,
+            ExceptionResolution.version == res.version,
+            ExceptionResolution.status.in_(("PENDING_APPROVAL", "APPROVED")),
+        )
+        .values(status="VOIDED", version=res.version + 1)
+    )
+    if cas.rowcount == 0:
+        await session.rollback()
+        raise ConflictError("Concurrent update detected while voiding resolution")
+
+    exc.status = "OPEN"
+    exc.version += 1
+
+    await write_audit_log(
+        session,
+        tenant_id=tenant_id,
+        action="RESOLUTION_VOIDED",
+        resource_type="exception_resolution",
+        resource_id=res.id,
+        after_state={
+            "exception_id": str(exception_id),
+            "voided_by": str(user_id),
+            "reason": reason.strip(),
+            "new_status": "VOIDED",
+        },
+    )
+    await session.commit()
+    await session.refresh(res)
+
+    all_apps = (
+        await session.execute(
+            select(ApprovalRecord)
+            .where(ApprovalRecord.tenant_id == tenant_id, ApprovalRecord.resolution_id == res.id)
+            .order_by(ApprovalRecord.approval_level.asc())
+        )
+    ).scalars().all()
+
+    return ExceptionResolutionResponse(
+        id=res.id,
+        tenant_id=res.tenant_id,
+        exception_id=res.exception_id,
+        ai_analysis_id=res.ai_analysis_id,
+        action_type=res.action_type,
+        adjustment_amount=res.adjustment_amount,
+        reason=res.reason,
+        attachments=res.attachments or [],
+        risk_level=res.risk_level,
+        required_approval_levels=res.required_approval_levels,
+        current_approval_level=res.current_approval_level,
+        status=res.status,
+        proposer_id=res.proposer_id,
+        version=res.version,
+        created_at=res.created_at,
+        approvals=[ApprovalRecordResponse.model_validate(a) for a in all_apps],
+    )
+
+
+def _compute_execution_receipt_from_rows(
+    *,
+    tx_rows: list[Any],
+    left_ds_id: UUID,
+    right_ds_id: UUID,
+    original_batch_ids: set[UUID],
+    resolution_created_at: datetime,
+    amount_field: str,
+) -> tuple[bool, Decimal | None, dict[str, Any]]:
+    """Deterministically verify whether new ledger transactions arrived and recompute diff (RX01)."""
+    new_txs = [
+        tx
+        for tx in tx_rows
+        if tx.batch_id not in original_batch_ids
+        or (tx.created_at is not None and resolution_created_at is not None and tx.created_at >= resolution_created_at)
+    ]
+    if not new_txs:
+        return (
+            False,
+            None,
+            {
+                "receipt_found": False,
+                "reason": "no_new_completed_transactions_for_business_key",
+            },
+        )
+
+    currencies = {(tx.currency or "CNY").upper()[:3] for tx in tx_rows}
+    if len(currencies) > 1:
+        return (
+            True,
+            None,
+            {
+                "receipt_found": True,
+                "currency_mismatch": True,
+                "currencies": sorted(currencies),
+            },
+        )
+
+    left_sum = ZERO_DECIMAL
+    right_sum = ZERO_DECIMAL
+    for tx in tx_rows:
+        raw_amt = tx.net_amount if amount_field == "net_amount" else tx.gross_amount
+        amt = quantize_money(Decimal(str(raw_amt)))
+        if tx.data_source_id == left_ds_id:
+            left_sum = quantize_money(left_sum + amt)
+        elif tx.data_source_id == right_ds_id:
+            right_sum = quantize_money(right_sum + amt)
+
+    recalculated = quantize_money(left_sum - right_sum)
+    return (
+        True,
+        recalculated,
+        {
+            "receipt_found": True,
+            "new_tx_ids": [str(t.id) for t in new_txs[:20]],
+            "new_tx_count": len(new_txs),
+            "left_sum": format_money(left_sum),
+            "right_sum": format_money(right_sum),
+            "recalculated_diff": format_money(recalculated),
+        },
+    )
+
+
+def _resolve_exception_source_pair(
+    exc: ReconciliationException, job: ReconciliationJob, *, action_type: str = ""
+) -> tuple[UUID, UUID, set[UUID], str]:
+    snap = job.rule_snapshot or {}
+    left_ds_id = UUID(str(snap["left_source_id"]))
+    detail = exc.diff_detail or {}
+    rel = exc.related_tx_ids or {}
+    use_third = (
+        (
+            detail.get("scope") == "ORDER_ERP"
+            or exc.exception_type == "THREE_WAY_MISMATCH"
+            or action_type == "TRIGGER_ERP_SYNC"
+            or bool(rel.get("third"))
+        )
+        and bool(snap.get("third_source_id"))
+    )
+    right_ds_id = UUID(str(snap["third_source_id"])) if use_third else UUID(str(snap["right_source_id"]))
+    original_batch_ids = {
+        UUID(str(bid))
+        for bids in (job.input_batch_ids or {}).values()
+        for bid in (bids or [])
+    }
+    amount_field = str(snap.get("amount_field", "gross_amount"))
+    return left_ds_id, right_ds_id, original_batch_ids, amount_field
+
+
+async def evaluate_execution_receipt_async(
+    session: AsyncSession,
+    *,
+    tenant_id: UUID,
+    exc: ReconciliationException,
+    job: ReconciliationJob | None,
+    resolution_created_at: datetime,
+    action_type: str = "",
+) -> tuple[bool, Decimal | None, dict[str, Any]]:
+    if job is None:
+        return False, None, {"receipt_found": False, "reason": "job_not_found"}
+    left_ds_id, right_ds_id, original_batch_ids, amount_field = _resolve_exception_source_pair(
+        exc, job, action_type=action_type
+    )
+    key = exc.primary_business_key
+    tx_rows = (
+        await session.execute(
+            select(StandardizedTransaction)
+            .join(ImportBatch, ImportBatch.id == StandardizedTransaction.batch_id)
+            .where(
+                StandardizedTransaction.tenant_id == tenant_id,
+                ImportBatch.tenant_id == tenant_id,
+                ImportBatch.status == "COMPLETED",
+                StandardizedTransaction.duplicate_flag == "NONE",
+                StandardizedTransaction.data_source_id.in_((left_ds_id, right_ds_id)),
+                or_(
+                    StandardizedTransaction.business_key == key,
+                    StandardizedTransaction.parent_business_key == key,
+                    StandardizedTransaction.external_ref_key == key,
+                ),
+            )
+        )
+    ).scalars().all()
+    return _compute_execution_receipt_from_rows(
+        tx_rows=list(tx_rows),
+        left_ds_id=left_ds_id,
+        right_ds_id=right_ds_id,
+        original_batch_ids=original_batch_ids,
+        resolution_created_at=resolution_created_at,
+        amount_field=amount_field,
+    )
+
+
+def evaluate_execution_receipt_sync(
+    session: Session,
+    *,
+    tenant_id: UUID,
+    exc: ReconciliationException,
+    job: ReconciliationJob | None,
+    resolution_created_at: datetime,
+    action_type: str = "",
+) -> tuple[bool, Decimal | None, dict[str, Any]]:
+    if job is None:
+        return False, None, {"receipt_found": False, "reason": "job_not_found"}
+    left_ds_id, right_ds_id, original_batch_ids, amount_field = _resolve_exception_source_pair(
+        exc, job, action_type=action_type
+    )
+    key = exc.primary_business_key
+    tx_rows = (
+        session.execute(
+            select(StandardizedTransaction)
+            .join(ImportBatch, ImportBatch.id == StandardizedTransaction.batch_id)
+            .where(
+                StandardizedTransaction.tenant_id == tenant_id,
+                ImportBatch.tenant_id == tenant_id,
+                ImportBatch.status == "COMPLETED",
+                StandardizedTransaction.duplicate_flag == "NONE",
+                StandardizedTransaction.data_source_id.in_((left_ds_id, right_ds_id)),
+                or_(
+                    StandardizedTransaction.business_key == key,
+                    StandardizedTransaction.parent_business_key == key,
+                    StandardizedTransaction.external_ref_key == key,
+                ),
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return _compute_execution_receipt_from_rows(
+        tx_rows=list(tx_rows),
+        left_ds_id=left_ds_id,
+        right_ds_id=right_ds_id,
+        original_batch_ids=original_batch_ids,
+        resolution_created_at=resolution_created_at,
+        amount_field=amount_field,
+    )
+
+
 async def _refresh_job_metrics_after_reverify(
     session: AsyncSession, *, tenant_id: UUID, job_id: UUID
 ) -> None:
@@ -776,6 +1061,26 @@ async def reverify_exception(
         )
     ).scalars().all()
 
+    exec_verified = False
+    recalc_diff: Decimal | None = None
+    exec_evidence: dict[str, Any] | None = None
+    job: ReconciliationJob | None = None
+    if res.action_type in EXECUTION_REQUIRED_ACTIONS:
+        job = await session.scalar(
+            select(ReconciliationJob).where(
+                ReconciliationJob.tenant_id == tenant_id,
+                ReconciliationJob.id == exc.job_id,
+            )
+        )
+        exec_verified, recalc_diff, exec_evidence = await evaluate_execution_receipt_async(
+            session,
+            tenant_id=tenant_id,
+            exc=exc,
+            job=job,
+            resolution_created_at=res.created_at,
+            action_type=res.action_type,
+        )
+
     outcome = verify_exception_resolution(
         exception_type=exc.exception_type,
         diff_amount=Decimal(str(exc.diff_amount)),
@@ -785,6 +1090,9 @@ async def reverify_exception(
         required_approval_levels=res.required_approval_levels,
         proposer_id=res.proposer_id,
         approved_approver_ids=[a.approver_id for a in apps],
+        execution_receipt_verified=exec_verified,
+        recalculated_diff_amount=recalc_diff,
+        execution_evidence=exec_evidence,
     )
 
     run = ReverificationRun(
@@ -809,12 +1117,13 @@ async def reverify_exception(
         if res.action_type == "MARK_CROSS_PERIOD":
             from app.services.carryover_service import open_carryover_for_verified_exception_async
 
-            job = await session.scalar(
-                select(ReconciliationJob).where(
-                    ReconciliationJob.tenant_id == tenant_id,
-                    ReconciliationJob.id == exc.job_id,
+            if job is None:
+                job = await session.scalar(
+                    select(ReconciliationJob).where(
+                        ReconciliationJob.tenant_id == tenant_id,
+                        ReconciliationJob.id == exc.job_id,
+                    )
                 )
-            )
             if job is not None:
                 await open_carryover_for_verified_exception_async(
                     session,
@@ -824,6 +1133,38 @@ async def reverify_exception(
                     resolution_id=res.id,
                 )
         await _refresh_job_metrics_after_reverify(session, tenant_id=tenant_id, job_id=exc.job_id)
+    elif res.action_type in EXECUTION_REQUIRED_ACTIONS:
+        # RX01: Awaiting execution receipt / supplemental ledger; keep PENDING_REVERIFY & APPROVED
+        pass
+    else:
+        # RX05: Recover from partial adjustment or failed reverify without 409 permanent lock
+        checks = outcome.detail.get("checks") or {}
+        is_partial_monetary = (
+            res.action_type in ("MANUAL_ADJUSTMENT", "WRITE_OFF_FEE")
+            and checks.get("resolution_approved") is True
+            and checks.get("sufficient_approvals") is True
+            and checks.get("sod_enforced") is True
+            and outcome.after_diff_amount != ZERO_DECIMAL
+            and abs(outcome.after_diff_amount) < abs(outcome.before_diff_amount)
+        )
+        if is_partial_monetary:
+            exc.diff_amount = outcome.after_diff_amount
+            exc.diff_detail = {
+                **(exc.diff_detail or {}),
+                "last_partial_adjustment": format_money(res.adjustment_amount),
+                "remaining_diff_amount": format_money(outcome.after_diff_amount),
+            }
+            exc.status = "OPEN"
+            exc.version += 1
+            res.status = "PARTIALLY_APPLIED"
+            res.version += 1
+            await session.flush()
+            await _refresh_job_metrics_after_reverify(session, tenant_id=tenant_id, job_id=exc.job_id)
+        else:
+            res.status = "VERIFY_FAILED"
+            res.version += 1
+            exc.status = "OPEN"
+            exc.version += 1
 
     await write_audit_log(
         session,

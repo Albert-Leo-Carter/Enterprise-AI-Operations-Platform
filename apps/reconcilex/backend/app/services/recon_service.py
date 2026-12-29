@@ -8,7 +8,7 @@ import io
 import re
 import time
 from collections import Counter
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import UUID
 
@@ -341,6 +341,26 @@ async def create_and_run_job(
                     status_code=422,
                 )
 
+    # RX03: Reject cross-currency or mixed-currency reconciliation jobs
+    batch_currencies = (
+        await session.execute(
+            select(StandardizedTransaction.currency)
+            .where(
+                StandardizedTransaction.tenant_id == tenant_id,
+                StandardizedTransaction.batch_id.in_(all_batch_uuids),
+                StandardizedTransaction.duplicate_flag != "EXACT_DUP",
+            )
+            .distinct()
+        )
+    ).scalars().all()
+    normalized_ccys = sorted({(c or "CNY").upper()[:3] for c in batch_currencies})
+    if len(normalized_ccys) > 1:
+        raise ReconcileXError(
+            "VALIDATION_422",
+            f"Cross-currency or mixed-currency reconciliation is not allowed: {normalized_ccys}",
+            status_code=422,
+        )
+
     job_id = generate_uuid7()
     rule_snapshot = {
         "rule_id": str(rule.id),
@@ -441,6 +461,8 @@ def _load_tx_records(
     tenant_id: UUID,
     batch_ids: list[UUID],
     amount_field: str,
+    biz_date_start: date | None = None,
+    biz_date_end: date | None = None,
 ) -> list[ReconTxRecord]:
     if not batch_ids:
         return []
@@ -463,6 +485,7 @@ def _load_tx_records(
             StandardizedTransaction.counterparty_id,
             StandardizedTransaction.duplicate_flag,
             StandardizedTransaction.system_type,
+            StandardizedTransaction.currency,
         )
         .where(
             StandardizedTransaction.tenant_id == tenant_id,
@@ -470,6 +493,11 @@ def _load_tx_records(
         )
         .execution_options(yield_per=50_000)
     )
+    # RX04: Strictly filter main pool by job business date window
+    if biz_date_start is not None:
+        stmt = stmt.where(StandardizedTransaction.biz_date >= biz_date_start)
+    if biz_date_end is not None:
+        stmt = stmt.where(StandardizedTransaction.biz_date <= biz_date_end)
     quant_m = quantize_money
     records: list[ReconTxRecord] = []
     for (
@@ -485,6 +513,7 @@ def _load_tx_records(
         cp_id,
         dup_flag,
         sys_type,
+        ccy,
     ) in session.execute(stmt):
         dec_amt = quant_m(amt) if isinstance(amt, Decimal) else quant_m(Decimal(str(amt)))
         records.append(
@@ -501,6 +530,7 @@ def _load_tx_records(
                 counterparty_id=cp_id,
                 duplicate_flag=dup_flag,
                 system_type=sys_type,
+                currency=(ccy or "CNY").upper()[:3],
             )
         )
     return records
@@ -540,6 +570,7 @@ def _load_adjacent_records(
             StandardizedTransaction.counterparty_id,
             StandardizedTransaction.duplicate_flag,
             StandardizedTransaction.system_type,
+            StandardizedTransaction.currency,
         )
         .join(ImportBatch, ImportBatch.id == StandardizedTransaction.batch_id)
         .where(
@@ -569,6 +600,7 @@ def _load_adjacent_records(
         cp_id,
         dup_flag,
         sys_type,
+        ccy,
     ) in session.execute(stmt):
         dec_amt = quant_m(amt) if isinstance(amt, Decimal) else quant_m(Decimal(str(amt)))
         records.append(
@@ -585,6 +617,7 @@ def _load_adjacent_records(
                 counterparty_id=cp_id,
                 duplicate_flag=dup_flag,
                 system_type=sys_type,
+                currency=(ccy or "CNY").upper()[:3],
             )
         )
     return records
@@ -782,9 +815,30 @@ def _execute_reconciliation_job_locked(
         if hb is not None:
             hb.beat(stage="LOADING_TRANSACTIONS", progress_pct=25, session=session, force=True)
 
-        left_recs = _load_tx_records(session, tenant_id=tenant_id, batch_ids=left_bids, amount_field=amount_field)
-        right_recs = _load_tx_records(session, tenant_id=tenant_id, batch_ids=right_bids, amount_field=amount_field)
-        third_recs = _load_tx_records(session, tenant_id=tenant_id, batch_ids=third_bids, amount_field=amount_field)
+        left_recs = _load_tx_records(
+            session,
+            tenant_id=tenant_id,
+            batch_ids=left_bids,
+            amount_field=amount_field,
+            biz_date_start=job.biz_date_start,
+            biz_date_end=job.biz_date_end,
+        )
+        right_recs = _load_tx_records(
+            session,
+            tenant_id=tenant_id,
+            batch_ids=right_bids,
+            amount_field=amount_field,
+            biz_date_start=job.biz_date_start,
+            biz_date_end=job.biz_date_end,
+        )
+        third_recs = _load_tx_records(
+            session,
+            tenant_id=tenant_id,
+            batch_ids=third_bids,
+            amount_field=amount_field,
+            biz_date_start=job.biz_date_start,
+            biz_date_end=job.biz_date_end,
+        )
 
         adj_left = _load_adjacent_records(
             session,
@@ -867,6 +921,7 @@ def _execute_reconciliation_job_locked(
                         anchor_status=anchor_st,
                         origin_biz_date=co.origin_biz_date,
                         target_settle_date=co.target_settle_date,
+                        currency=(co.currency or "CNY").upper()[:3],
                     )
                 )
 

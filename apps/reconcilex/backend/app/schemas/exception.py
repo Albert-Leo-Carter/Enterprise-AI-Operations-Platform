@@ -104,6 +104,10 @@ class ApprovalDecisionRequest(BaseModel):
     comment: str | None = Field(default=None, max_length=1000)
 
 
+class ResolutionVoidRequest(BaseModel):
+    reason: str = Field(default="Voided by operator", min_length=2, max_length=1000)
+
+
 class ReverificationRunResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

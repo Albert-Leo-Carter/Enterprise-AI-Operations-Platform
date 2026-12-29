@@ -72,6 +72,8 @@ class StandardizationResult:
     conflict_rows: int = 0
     error_rows: int = 0
     total_amount: Decimal = ZERO_DECIMAL
+    currency: str | None = None
+    currencies: list[str] = field(default_factory=list)
     rows: list[StandardizedRow] = field(default_factory=list)
     errors: list[RowError] = field(default_factory=list)
     conflicting_keys: list[str] = field(default_factory=list)
@@ -183,13 +185,15 @@ def _compute_dedup_hash(
     data_source_id: UUID | str,
     business_key: str,
     trans_type: str,
+    currency: str = "CNY",
     gross_amount: Decimal,
     fee_amount: Decimal,
     biz_time: datetime,
     raw_status: str,
 ) -> str:
+    norm_currency = (currency or "CNY").upper()[:3]
     canonical = (
-        f"{data_source_id}|{business_key}|{trans_type}|"
+        f"{data_source_id}|{business_key}|{trans_type}|{norm_currency}|"
         f"{gross_amount:.4f}|{fee_amount:.4f}|{biz_time.isoformat()}|{raw_status}"
     )
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
@@ -252,8 +256,8 @@ def standardize_file(
     status_mappings: dict[str, str],
     sign_rules: dict[str, Any] | None = None,
     existing_dedup_hashes: set[str] | None = None,
-    existing_active_keys: set[tuple[str, str]] | None = None,
-    existing_key_fingerprints: dict[tuple[str, str], set[str]] | None = None,
+    existing_active_keys: set[tuple[str, str]] | set[tuple[str, str, str]] | None = None,
+    existing_key_fingerprints: dict[tuple[str, str], set[str]] | dict[tuple[str, str, str], set[str]] | None = None,
     max_rows: int | None = None,
     max_import_rows: int | None = None,
     parquet_output_path: Path | None = None,
@@ -281,7 +285,7 @@ def standardize_file(
     source_tz = ZoneInfo(source_timezone)
     rules = sign_rules or {}
     seen_hashes: set[str] = set(existing_dedup_hashes or ())
-    existing_keys_set: set[tuple[str, str]] = set(existing_active_keys or ())
+    existing_keys_set: set[tuple[str, ...]] = set(existing_active_keys or ())
     if existing_key_fingerprints:
         existing_keys_set.update(existing_key_fingerprints.keys())
 
@@ -460,6 +464,7 @@ def standardize_file(
                 data_source_id=data_source_id_str,
                 business_key=business_key,
                 trans_type=trans_type,
+                currency=currency,
                 gross_amount=gross_amount,
                 fee_amount=fee_amount,
                 biz_time=biz_time,
@@ -496,23 +501,33 @@ def standardize_file(
 
     del col_lists
 
-    # Pass 2a: detect EXACT_DUP rows (identical canonical payload hash)
-    non_exact_by_key: dict[tuple[str, str], list[StandardizedRow]] = {}
+    # RX03: Reject mixed-currency single import batches before summing totals
+    batch_currencies = sorted({row.currency for row in parsed_rows})
+    if len(batch_currencies) > 1:
+        raise ValueError(
+            f"Mixed currencies in a single import batch are not allowed: {batch_currencies}"
+        )
+    result.currencies = batch_currencies
+    result.currency = batch_currencies[0] if batch_currencies else default_currency_norm
+
+    # Pass 2a: detect EXACT_DUP rows (identical canonical payload hash including currency)
+    non_exact_by_key: dict[tuple[str, str, str], list[StandardizedRow]] = {}
     for row in parsed_rows:
         if row.dedup_hash in seen_hashes:
             row.duplicate_flag = "EXACT_DUP"
             result.duplicate_rows += 1
         else:
             seen_hashes.add(row.dedup_hash)
-            non_exact_by_key.setdefault((row.business_key, row.trans_type), []).append(row)
+            non_exact_by_key.setdefault((row.business_key, row.trans_type, row.currency), []).append(row)
 
-    # Pass 2b: enforce composite key uniqueness (tenant_id + data_source_id + trans_type + business_key)
+    # Pass 2b: enforce composite key uniqueness (tenant_id + data_source_id + trans_type + business_key + currency)
     # Any non-exact duplicate (even same amount/status with new timestamp) marks ALL rows in the group KEY_CONFLICT.
     conflicting_keys_seen: list[str] = []
     running_total = ZERO_DECIMAL
     for key_tuple, group in non_exact_by_key.items():
-        if len(group) >= 2 or key_tuple in existing_keys_set:
-            conflicting_keys_seen.append(f"{key_tuple[1]}:{key_tuple[0]}")
+        legacy_2tuple = (key_tuple[0], key_tuple[1])
+        if len(group) >= 2 or key_tuple in existing_keys_set or legacy_2tuple in existing_keys_set:
+            conflicting_keys_seen.append(f"{key_tuple[1]}:{key_tuple[2]}:{key_tuple[0]}")
             for row in group:
                 row.duplicate_flag = "KEY_CONFLICT"
                 result.conflict_rows += 1

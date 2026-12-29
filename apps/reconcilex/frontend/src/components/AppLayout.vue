@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { getRoleMeta } from '@/utils/formatters'
@@ -7,6 +7,14 @@ import { getRoleMeta } from '@/utils/formatters'
 const auth = useAuthStore()
 const route = useRoute()
 const router = useRouter()
+
+const mobileNavOpen = ref(false)
+watch(
+  () => route.fullPath,
+  () => {
+    mobileNavOpen.value = false
+  }
+)
 
 const currentGroup = computed(() => String(route.meta.group || '工作台'))
 const currentTitle = computed(() => String(route.meta.title || 'ReconcileX'))
@@ -40,7 +48,8 @@ async function onLogout() {
 
 <template>
   <div class="layout">
-    <aside class="sidebar">
+    <div v-if="mobileNavOpen" class="sidebar-backdrop" @click="mobileNavOpen = false" />
+    <aside class="sidebar" :class="{ 'mobile-open': mobileNavOpen }">
       <div class="brand">
         <div class="brand-logo">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4">
@@ -52,6 +61,14 @@ async function onLogout() {
           <div class="brand-name">ReconcileX</div>
           <div class="brand-sub">企业级业财对账平台</div>
         </div>
+        <button
+          type="button"
+          class="sidebar-close-btn"
+          aria-label="关闭导航菜单"
+          @click="mobileNavOpen = false"
+        >
+          ×
+        </button>
       </div>
 
       <nav class="nav">
@@ -183,10 +200,22 @@ async function onLogout() {
 
     <div class="main-wrap">
       <header class="topbar">
-        <div class="breadcrumb">
-          <span class="crumb-group">{{ currentGroup }}</span>
-          <span class="crumb-sep">/</span>
-          <span class="crumb-current">{{ currentTitle }}</span>
+        <div class="topbar-left">
+          <button
+            type="button"
+            class="mobile-menu-btn"
+            aria-label="展开导航菜单"
+            @click="mobileNavOpen = !mobileNavOpen"
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M4 6h16M4 12h16M4 18h16" stroke-linecap="round" />
+            </svg>
+          </button>
+          <div class="breadcrumb">
+            <span class="crumb-group">{{ currentGroup }}</span>
+            <span class="crumb-sep">/</span>
+            <span class="crumb-current">{{ currentTitle }}</span>
+          </div>
         </div>
 
         <div class="topbar-right">
@@ -465,5 +494,101 @@ async function onLogout() {
   max-width: 1440px;
   width: 100%;
   margin: 0 auto;
+}
+
+.topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.mobile-menu-btn {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 7px;
+  border: 1px solid var(--border-color);
+  background: #ffffff;
+  color: var(--text-main);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.sidebar-close-btn {
+  display: none;
+  margin-left: auto;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: transparent;
+  color: #e2e8f0;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.sidebar-backdrop {
+  display: none;
+}
+
+@media (max-width: 768px) {
+  .sidebar {
+    position: fixed;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    z-index: 60;
+    transform: translateX(-100%);
+    transition: transform 0.2s ease;
+    box-shadow: 0 12px 32px rgba(15, 23, 42, 0.35);
+  }
+
+  .sidebar.mobile-open {
+    transform: translateX(0);
+  }
+
+  .sidebar-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 55;
+    background: rgba(15, 23, 42, 0.45);
+  }
+
+  .mobile-menu-btn {
+    display: inline-flex;
+  }
+
+  .sidebar-close-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .topbar {
+    padding: 0 12px;
+    gap: 10px;
+  }
+
+  .content {
+    padding: 14px 12px 24px;
+  }
+}
+
+@media (max-width: 480px) {
+  .crumb-group,
+  .crumb-sep,
+  .user-meta {
+    display: none;
+  }
+
+  .topbar-right {
+    gap: 8px;
+  }
 }
 </style>

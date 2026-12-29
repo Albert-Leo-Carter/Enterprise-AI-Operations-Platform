@@ -269,9 +269,23 @@ async def test_full_v1_multiformat_four_scopes_ai_guardrails_reject_repropose_an
     assert (
         await client.post(f"/api/v1/approvals/{res_2_id}/decision", headers=l1_a, json={"decision": "APPROVED"})
     ).status_code == 200
+    # RX01: REQUEST_REIMPORT MUST NOT auto-zero diff before supplemental import arrives
+    rv_pending = await client.post(f"/api/v1/exceptions/{ghost_exc_id}/reverify", headers=op_a)
+    assert rv_pending.status_code == 200
+    assert rv_pending.json()["data"]["verify_result"] == "FAILED"
+    assert rv_pending.json()["data"]["after_diff_amount"] == "-55.0000"
+
+    # Upload supplemental OMS batch containing E-GHOST (55.0000) -> reverify now recalculates to 0.0000 and PASSES
+    oms_supp_gb = (
+        "order_no,pay_no,amount,status,paid_at\n"
+        "E-GHOST,P-GHOST,55.00,已支付,2026-12-15 15:05:00\n"
+    ).encode("gb18030")
+    await upload(oms_id, oms_tpl, "oms_supp.csv", oms_supp_gb, "text/csv")
+
     rv = await client.post(f"/api/v1/exceptions/{ghost_exc_id}/reverify", headers=op_a)
     assert rv.status_code == 200
     assert rv.json()["data"]["verify_result"] == "PASSED"
+    assert rv.json()["data"]["after_diff_amount"] == "0.0000"
 
     # 6. FAILED Job manual resume check
     async with AsyncSessionLocal() as s:
