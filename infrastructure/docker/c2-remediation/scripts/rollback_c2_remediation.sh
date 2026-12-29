@@ -86,6 +86,13 @@ case "$SCOPE" in
       echo "ERROR: --scope $SCOPE requires --service, --image-var, and --image" >&2
       exit 2
     }
+    case "$IMAGE_VAR" in
+      AI_API_IMAGE|AGENT_API_IMAGE|CONSOLE_IMAGE|IAM_ADMIN_IMAGE|IAM_API_IMAGE|IAM_PG_IMAGE|IAM_REDIS_IMAGE|RECONCILEX_BACKEND_IMAGE|RECONCILEX_NGINX_IMAGE|RECONCILEX_PG_IMAGE|RECONCILEX_REDIS_IMAGE) ;;
+      *)
+        echo "ERROR: --image-var allowlist rejected '${IMAGE_VAR}'" >&2
+        exit 3
+        ;;
+    esac
     docker image inspect "$IMAGE_TAG" >/dev/null 2>&1 || { echo "ERROR: Rollback image '$IMAGE_TAG' not found locally" >&2; exit 4; }
     TARGET_SERVICES=("$SERVICE")
     ;;

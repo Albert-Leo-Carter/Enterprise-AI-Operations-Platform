@@ -261,3 +261,83 @@ async def test_c2r02_10_probe_timeout_bounded_503_and_clean_release(
         monkeypatch.delenv("REDIS_URL", raising=False)
         monkeypatch.delenv("HEALTH_CHECK_TIMEOUT_SECONDS", raising=False)
         get_settings.cache_clear()
+
+
+@pytest.mark.asyncio
+async def test_c2r01_health_require_redis_false_allows_ready_when_redis_fails(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """C2R-01 / COR-02: HEALTH_REQUIRE_REDIS=false must return 200 ready even if Redis errors."""
+    from eaop_platform_core.health import evaluate_readiness_checks as shared_eval
+    from app.core import health as health_mod
+
+    assert health_mod.evaluate_readiness_checks is shared_eval
+
+    redis_url = "redis://eaop_ai_agent:SUPER_SECRET_AGENT_REDIS_PWD@127.0.0.1:6379/2"
+    monkeypatch.setenv("REDIS_URL", redis_url)
+    monkeypatch.setenv("HEALTH_REQUIRE_REDIS", "false")
+    get_settings.cache_clear()
+
+    fake_redis = _ControllableRedis()
+    fake_redis.mode = "down"
+    coord = RunCoordinator(redis_url=redis_url)
+    coord._redis = fake_redis
+    coord._get_redis = lambda: fake_redis  # type: ignore[method-assign]
+    reset_run_coordinator_for_tests(coord)
+    try:
+        resp = await client.get("/health/ready")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["status"] == "ready"
+        assert body["database"] == "ok"
+        assert body["redis"] == "error"
+        assert body["checks"]["redis"]["required"] is False
+        assert body["checks"]["redis"]["reason"] == "connection_error"
+        _assert_no_secrets(resp.text)
+
+        # Auth error should also stay 200 when HEALTH_REQUIRE_REDIS=false
+        fake_redis.mode = "auth_error"
+        resp_auth = await client.get("/health/ready")
+        assert resp_auth.status_code == 200
+        assert resp_auth.json()["checks"]["redis"]["reason"] == "auth_error"
+        _assert_no_secrets(resp_auth.text)
+
+        # DB failure still returns 503 even when HEALTH_REQUIRE_REDIS=false
+        real_engine = get_engine()
+        fake_db = _ControllableEngine(real_engine)
+        fake_db.mode = "db_down"
+        reset_engine_for_tests(fake_db)  # type: ignore[arg-type]
+        try:
+            resp_db = await client.get("/health/ready")
+            assert resp_db.status_code == 503
+            assert resp_db.json()["status"] == "degraded"
+            assert resp_db.json()["database"] == "error"
+        finally:
+            reset_engine_for_tests(real_engine)
+    finally:
+        reset_run_coordinator_for_tests(None)
+        monkeypatch.delenv("REDIS_URL", raising=False)
+        monkeypatch.delenv("HEALTH_REQUIRE_REDIS", raising=False)
+        get_settings.cache_clear()
+
+
+@pytest.mark.asyncio
+async def test_c2r01_health_require_redis_true_without_url_returns_503(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """C2R-01: HEALTH_REQUIRE_REDIS=true with empty REDIS_URL must fail readiness with 503."""
+    monkeypatch.setenv("REDIS_URL", "")
+    monkeypatch.setenv("HEALTH_REQUIRE_REDIS", "true")
+    get_settings.cache_clear()
+    try:
+        resp = await client.get("/health/ready")
+        assert resp.status_code == 503
+        body = resp.json()
+        assert body["status"] == "degraded"
+        assert body["redis"] == "error"
+        assert body["checks"]["redis"]["required"] is True
+        assert body["checks"]["redis"]["reason"] == "not_configured"
+    finally:
+        monkeypatch.delenv("REDIS_URL", raising=False)
+        monkeypatch.delenv("HEALTH_REQUIRE_REDIS", raising=False)
+        get_settings.cache_clear()

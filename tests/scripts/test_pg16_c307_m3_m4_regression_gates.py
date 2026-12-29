@@ -144,6 +144,15 @@ def test_c307_regression_compose_strict_isolation_and_security_hardening() -> No
     m4_env = data["services"]["eaop-c3-m4-api"]["environment"]
     assert "eaop_ai_app:" in m3_env["DATABASE_URL"] and "@eaop-c3-pg-reg:5432/eaop_ai" in m3_env["DATABASE_URL"]
     assert "eaop_ai_app:" in m4_env["DATABASE_URL"] and "@eaop-c3-pg-reg:5432/eaop_ai" in m4_env["DATABASE_URL"]
+    # QSR-W5 C3-03 / COR-07: Runtime API containers MUST NOT receive eaop_ai_owner MIGRATION_DATABASE_URL
+    assert "MIGRATION_DATABASE_URL" not in m3_env
+    assert "MIGRATION_DATABASE_URL" not in m4_env
+    assert "eaop_ai_owner" not in raw
+    # QSR-W5 C3-03 / COR-07: Redis MUST NOT pass --requirepass or redis-cli -a; MUST use C2R Unix Socket probe
+    redis_svc = data["services"]["eaop-c3-redis-reg"]
+    assert "--requirepass" not in " ".join(str(x) for x in redis_svc.get("command", []))
+    assert "-a" not in " ".join(str(x) for x in redis_svc["healthcheck"]["test"])
+    assert "/usr/local/bin/eaop_redis_healthcheck.sh" in redis_svc["healthcheck"]["test"]
     assert "@eaop-c3-redis-reg:6379/1" in m3_env["REDIS_URL"]
     assert "@eaop-c3-redis-reg:6379/2" in m4_env["REDIS_URL"]
     assert m3_env["ALLOW_MOCK_PROVIDER"] == "true"

@@ -35,6 +35,7 @@ let chartInstance: ECharts | null = null
 let observer: ResizeObserver | null = null
 let observedEl: HTMLDivElement | null = null
 let rafId: number | null = null
+let pendingSetOption = false
 let lastWidth = 0
 let lastHeight = 0
 let isUnmounted = false
@@ -56,6 +57,7 @@ function detachObserver(): void {
 
 function disposeChart(): void {
   cancelPendingFrame()
+  pendingSetOption = false
   if (chartInstance) {
     chartInstance.dispose()
     chartInstance = null
@@ -101,14 +103,20 @@ function syncChart(forceSetOption: boolean): void {
 
 function scheduleSync(forceSetOption: boolean): void {
   if (isUnmounted || props.empty || !props.option) return
+  pendingSetOption = pendingSetOption || forceSetOption
   cancelPendingFrame()
+  const flush = (): void => {
+    const shouldSetOption = pendingSetOption
+    pendingSetOption = false
+    syncChart(shouldSetOption)
+  }
   if (typeof requestAnimationFrame === 'function') {
     rafId = requestAnimationFrame(() => {
       rafId = null
-      syncChart(forceSetOption)
+      flush()
     })
   } else {
-    syncChart(forceSetOption)
+    flush()
   }
 }
 
@@ -157,13 +165,18 @@ watch(
 
 watch(
   () => [props.option, props.empty] as const,
-  async ([, isEmpty]) => {
+  async ([option, isEmpty]) => {
     if (isEmpty) {
       detachObserver()
       disposeChart()
       return
     }
+    if (!option) {
+      disposeChart()
+      return
+    }
     await nextTick()
+    if (isUnmounted || props.empty || !props.option) return
     attachObserver(containerRef.value)
     scheduleSync(true)
   },

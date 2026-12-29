@@ -195,8 +195,13 @@ def test_c306_pitr_compose_manifests_isolation_security_and_wal_config() -> None
     assert "C3_PITR_SUPERPASS:?" in src["environment"]["POSTGRES_PASSWORD"]
     assert "eaop_c3_pitr_wal_archive:/var/lib/postgresql/wal_archive" in src["volumes"]
     src_cmd = " ".join(str(x) for x in src["command"])
-    for flag in ("wal_level=replica", "archive_mode=on", "archive_timeout=60", "wal_compression=pglz", "sha256sum", "test ! -f"):
+    for flag in ("wal_level=replica", "archive_mode=on", "archive_timeout=60", "wal_compression=pglz", "sha256sum", "test ! -f", "sync "):
         assert flag in src_cmd, f"Missing WAL archiving flag '{flag}'"
+
+    # QSR-W5 C3-03 / COR-07: pg16_pitr_verify.sh MUST use env inheritance `-e PGPASSWORD` (never `-e PGPASSWORD=...`)
+    pitr_script_text = PITR_VERIFY_SCRIPT.read_text(encoding="utf-8")
+    assert "docker exec -e PGPASSWORD " in pitr_script_text
+    assert "PGPASSWORD=" not in pitr_script_text
 
     dst_data = yaml.safe_load(PITR_DST_COMPOSE.read_text(encoding="utf-8"))
     assert dst_data["name"] == "eaop-c3-pg-pitr-dst"

@@ -14,6 +14,7 @@ ACTION="verify-drift"
 GIT_SHA="${GIT_SHA:-$(git rev-parse --short HEAD 2>/dev/null || echo unknown)}"
 BACKEND_DIR="${BACKEND_DIR:-$HOME/reconcilex/backend}"
 IAM_SDK_DIR="${IAM_SDK_DIR:-$HOME/eaop-shared/iam_sdk}"
+PLATFORM_CORE_DIR="${PLATFORM_CORE_DIR:-$HOME/eaop-shared/platform_core}"
 COMPOSE_FILE="${COMPOSE_FILE:-$HOME/reconcilex/docker-compose.reconcilex.c2r.yml}"
 TARGET_IMAGE=""
 
@@ -25,6 +26,7 @@ Usage: build_release_reconcilex.sh [OPTIONS]
   --image <repo:tag>                      Override unified image tag (default: reconcilex-backend:hybrid-<sha>)
   --backend-dir <path>                    ReconcileX backend build context
   --iam-sdk-dir <path>                    EAOP shared/iam_sdk additional context
+  --platform-core-dir <path>              EAOP shared/platform_core additional context
   --compose-file <path>                   Hardened ReconcileX compose blueprint
   --execute                               Disable default dry-run (maintenance window ONLY)
 EOF
@@ -37,6 +39,7 @@ while [ $# -gt 0 ]; do
     --image) TARGET_IMAGE="$2"; shift 2 ;;
     --backend-dir) BACKEND_DIR="$2"; shift 2 ;;
     --iam-sdk-dir) IAM_SDK_DIR="$2"; shift 2 ;;
+    --platform-core-dir) PLATFORM_CORE_DIR="$2"; shift 2 ;;
     --compose-file) COMPOSE_FILE="$2"; shift 2 ;;
     --execute) DRY_RUN=0; shift 1 ;;
     -h|--help) usage; exit 0 ;;
@@ -90,22 +93,26 @@ case "$ACTION" in
   build)
     echo "[C2R-07] Unified immutable build plan:"
     echo "  Target image : $TARGET_IMAGE"
-    echo "  Dockerfile   : $BACKEND_DIR/Dockerfile.hybrid"
-    echo "  IAM SDK ctx  : $IAM_SDK_DIR"
-    echo "  Labels       : org.opencontainers.image.revision=${GIT_SHA}"
+    echo "  Dockerfile       : $BACKEND_DIR/Dockerfile.hybrid"
+    echo "  IAM SDK ctx      : $IAM_SDK_DIR"
+    echo "  Platform Core ctx: $PLATFORM_CORE_DIR"
+    echo "  Labels           : org.opencontainers.image.revision=${GIT_SHA}"
     if [ "$DRY_RUN" = "1" ]; then
       echo "[DRY-RUN] No image built. Re-run with --execute inside an approved build window."
       exit 0
     fi
     [ -f "$BACKEND_DIR/Dockerfile.hybrid" ] || { echo "ERROR: Dockerfile.hybrid missing" >&2; exit 3; }
     [ -d "$IAM_SDK_DIR" ] || { echo "ERROR: iam_sdk dir missing" >&2; exit 3; }
+    [ -d "$PLATFORM_CORE_DIR" ] || { echo "ERROR: platform_core dir missing" >&2; exit 3; }
     docker buildx build --load \
       -f "$BACKEND_DIR/Dockerfile.hybrid" \
       --build-context "iam_sdk=${IAM_SDK_DIR}" \
+      --build-context "platform_core=${PLATFORM_CORE_DIR}" \
       --label "org.opencontainers.image.revision=${GIT_SHA}" \
       --label "eaop.reconcilex.unified=true" \
       -t "$TARGET_IMAGE" \
       "$BACKEND_DIR"
+    docker run --rm "$TARGET_IMAGE" python -c "import eaop_platform_core, eaop_iam_sdk; print('RECONCILEX_SHARED_IMPORT_OK')"
     echo "BUILT_IMAGE_SHA=$(docker image inspect "$TARGET_IMAGE" --format '{{.Id}}')"
     ;;
   rollout)

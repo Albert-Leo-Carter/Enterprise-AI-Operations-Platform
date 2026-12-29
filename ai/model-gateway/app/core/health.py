@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
+import sys
 import time
 from typing import Any
 
@@ -12,6 +14,44 @@ from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
 from app.core.config import Settings
 from app.core.db import get_engine
 from app.routing.rate_limiter import GatewayRateLimiter, get_rate_limiter
+
+_parents = Path(__file__).resolve().parents
+for _candidate in (
+    Path("/shared/platform_core"),
+    *([_parents[4] / "shared" / "platform_core"] if len(_parents) > 4 else []),
+):
+    if _candidate.is_dir() and str(_candidate) not in sys.path:
+        sys.path.insert(0, str(_candidate))
+
+try:
+    from eaop_platform_core.health import evaluate_readiness_checks
+except ModuleNotFoundError:  # pragma: no cover - fallback when Dockerfile omits shared/platform_core
+
+    def evaluate_readiness_checks(
+        *,
+        service_name: str,
+        db_check: dict[str, Any],
+        redis_check: dict[str, Any],
+        redis_required: bool,
+        extra_fields: dict[str, Any] | None = None,
+        extra_checks: dict[str, Any] | None = None,
+    ) -> tuple[int, dict[str, Any]]:
+        db_ok = db_check.get("status") == "ok"
+        redis_ok = (redis_check.get("status") == "ok") if redis_required else True
+        ready = db_ok and redis_ok
+        checks: dict[str, Any] = {"database": db_check, "redis": redis_check}
+        if extra_checks:
+            checks.update(extra_checks)
+        payload: dict[str, Any] = {
+            "status": "ready" if ready else "degraded",
+            "service": service_name,
+            "database": db_check.get("status", "error"),
+            "redis": redis_check.get("status", "error"),
+        }
+        if extra_fields:
+            payload.update(extra_fields)
+        payload["checks"] = checks
+        return (200 if ready else 503), payload
 
 
 async def _probe_database(timeout_seconds: float) -> dict[str, Any]:
@@ -80,19 +120,12 @@ async def evaluate_readiness(settings: Settings) -> tuple[int, dict[str, Any]]:
         _probe_redis(settings, timeout_s),
     )
 
-    db_ok = db_check["status"] == "ok"
-    redis_ok = (redis_check["status"] == "ok") if redis_required else (redis_check["status"] != "error")
-    ready = db_ok and redis_ok
-
-    payload: dict[str, Any] = {
-        "status": "ready" if ready else "degraded",
-        "service": settings.APP_NAME,
-        "database": db_check["status"],
-        "redis": redis_check["status"],
-        "checks": {
-            "database": db_check,
-            "redis": redis_check,
+    return evaluate_readiness_checks(
+        service_name=settings.APP_NAME,
+        db_check=db_check,
+        redis_check=redis_check,
+        redis_required=redis_required,
+        extra_checks={
             "iam": {"mode": "jwks_cached", "configured": bool((settings.IAM_BASE_URL or "").strip())},
         },
-    }
-    return (200 if ready else 503), payload
+    )
