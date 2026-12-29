@@ -71,6 +71,7 @@ async def test_live_pg16_force_rls_and_append_only_triggers():
                     updated_at=now,
                 )
             )
+            await s.flush()
             s.add(
                 OrchRun(
                     id=run_id,
@@ -92,6 +93,7 @@ async def test_live_pg16_force_rls_and_append_only_triggers():
                     updated_at=now,
                 )
             )
+            await s.flush()
             s.add(
                 OrchSubtaskLink(
                     id=new_uuid(),
