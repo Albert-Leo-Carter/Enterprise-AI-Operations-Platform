@@ -2,7 +2,7 @@
 
 **集团级企业 AI 智能运营平台（Monorepo 单仓库多项目架构）**
 
-> **建设状态透明声明**：EAOP 严格采用**三层产品架构**分阶段演进。当前已完成六大核心交付：① **`apps/eaop-console/`（Phase 3 M2–M4 第一层集团统一运营门户，科技感暗色 Design System + 12 大模块 + Model Gateway 9 项治理面板 + Agent Engine 实时工作台与单 Agent 拓扑可视化）**；② **`ai/model-gateway/`（Phase 3 M3 第二层集团统一大模型网关，9 大厂商适配器、MultiFernet 密钥保险库、8 种智能路由、Redis 滑动窗口限流、Decimal(18,6) 多币种版本化计费、5 事件 SSE 流式与 PG16 `eaop_ai` FORCE RLS 迁移，本地测试与联调通过，虚拟机部署待磁盘评估授权）**；③ **`ai/agent-engine/`（Phase 3 M4 第二层集团统一单 Agent 运行引擎，LangGraph 1.3.4 StateGraph、PG16 持久化检查点、9 态生命周期 FSM、五层工具权限交集与回执幂等、HITL SoD 审批、Redis Lua 租约与单调 fencing token 崩溃恢复，本地 16/17 测试与真实三服务浏览器联调通过，虚拟机部署待授权）**；④ **`platform/iam/` + `shared/iam_sdk/`（Phase 2/2.5 第二层集团统一身份认证、三级租户、组织树、RBAC/SoD 与人员变更审批中心）**；⑤ **`apps/iam-admin/`（Phase 2.5 集团 IAM 专属治理后台，独立 Nginx 容器运行于 `8091`）**；⑥ **`apps/reconcilex/`（第三层首个正式业务应用 V1.2.1，虚拟机实机运行于 `AUTH_MODE=hybrid` 端口 `8088`）**。其余 AI 平台后端（M5 Multi-Agent、M6 RAG/Memory/Tool Registry、M7 Observability）、`platform/workflow`、`data/` 及其他规划业务应用（`SupplyChainX`/`IndustrialX`/`FinanceX`/`AssetX`）均按真实状态标注为待建设/规划中（`PLANNED`）。
+> **建设状态透明声明**：EAOP 严格采用**三层产品架构**分阶段演进。当前已完成七大核心交付：① **`apps/eaop-console/`（Phase 3 M2–M5 第一层集团统一运营门户，科技感暗色 Design System + 12 大模块 + Model Gateway 9 项治理面板 + Agent Engine 工作台 + Multi-Agent 编排工作台 `/orchestration`）**；② **`ai/model-gateway/`（Phase 3 M3 第二层集团统一大模型网关，9 大厂商适配器、MultiFernet 密钥保险库、8 种智能路由、Redis 滑动窗口限流、Decimal(18,6) 多币种版本化计费、5 事件 SSE 流式与 PG16 `eaop_ai` FORCE RLS 迁移，本地测试与联调通过，虚拟机部署待磁盘评估授权）**；③ **`ai/agent-engine/`（Phase 3 M4 第二层集团统一单 Agent 运行引擎，LangGraph StateGraph、PG16 持久化检查点、9 态生命周期 FSM、五层工具权限交集与回执幂等、HITL SoD 审批、Redis Lua 租约与单调 fencing token 崩溃恢复，虚拟机部署待授权）**；④ **`ai/orchestration/`（Phase 3 M5 第二层集团统一多 Agent 编排引擎，LangGraph `DAG_PIPELINE`/`SUPERVISOR`/`PLANNER_EXECUTOR` 三模式、强类型脱敏 A2A Envelope、6 表 PG16 `FORCE RLS` + 2 Append-Only 触发器 + `alembic_version_orch`、M4 确定性幂等调度、零提权权限交集与总部只读锁定、两级 HITL SoD、级联取消、Redis Lua 租约崩溃恢复与多币种 Decimal 预算熔断，`feature/multi-agent` 分支已通过单元/PG16/Redis7/Console/浏览器 E2E 验收，待合入与虚拟机部署授权）**；⑤ **`platform/iam/` + `shared/iam_sdk/`（Phase 2/2.5 第二层集团统一身份认证、三级租户、组织树、RBAC/SoD 与人员变更审批中心）**；⑥ **`apps/iam-admin/`（Phase 2.5 集团 IAM 专属治理后台，独立 Nginx 容器运行于 `8091`）**；⑦ **`apps/reconcilex/`（第三层首个正式业务应用 V1.2.1，虚拟机实机运行于 `AUTH_MODE=hybrid` 端口 `8088`）**。其余 AI 平台后端（M6 RAG/Memory/Tool Registry、M7 Observability）、`platform/workflow`、`data/` 及其他规划业务应用（`SupplyChainX`/`IndustrialX`/`FinanceX`/`AssetX`）均按真实状态标注为待建设/规划中（`PLANNED`）。
 
 ---
 
@@ -66,15 +66,16 @@ flowchart TB
 
 | 目录 | 定位 | 当前状态 |
 | :--- | :--- | :--- |
-| [`apps/eaop-console/`](apps/eaop-console/) | **EAOP 集团统一运营门户（Enterprise Intelligence Center · 12 大模块 + 模型网关 9 项治理 + Agent 工作台实时集成）** | **已实现（Phase 3 M2–M4 · 本地测试与三服务实机浏览器 E2E 通过）** |
+| [`apps/eaop-console/`](apps/eaop-console/) | **EAOP 集团统一运营门户（Enterprise Intelligence Center · 12 大模块 + 模型网关 9 项治理 + Agent/多 Agent 编排工作台实时集成）** | **已实现（Phase 3 M2–M5 · 本地单测与隔离浏览器 E2E 通过）** |
 | [`ai/model-gateway/`](ai/model-gateway/) | **集团统一大模型网关（多厂商适配、MultiFernet 密钥库、8 种路由熔断、Redis 限流、Decimal 多币种核算与 SSE 流式）** | **已实现（Phase 3 M3 · 本地 28/30 测试通过；虚拟机部署待授权）** |
-| [`ai/agent-engine/`](ai/agent-engine/) | **集团统一单 Agent 运行引擎（LangGraph 1.3.4、PG16 检查点、9 态 FSM、工具权限交集与回执幂等、HITL SoD、租约崩溃恢复）** | **已实现（Phase 3 M4 · 本地 16/17 测试与三服务联调通过；虚拟机部署待授权）** |
+| [`ai/agent-engine/`](ai/agent-engine/) | **集团统一单 Agent 运行引擎（LangGraph、PG16 检查点、9 态 FSM、工具权限交集与回执幂等、HITL SoD、租约崩溃恢复）** | **已实现（Phase 3 M4 · 本地测试与三服务联调通过；虚拟机部署待授权）** |
+| [`ai/orchestration/`](ai/orchestration/) | **集团统一多 Agent 编排引擎（LangGraph 三模式、强类型脱敏 A2A、PG16 6 表 FORCE RLS + Append-Only、两级 HITL SoD、级联取消与预算熔断）** | **已实现（Phase 3 M5 · `feature/multi-agent` 全栈验证通过；虚拟机部署待授权）** |
 | [`apps/reconcilex/`](apps/reconcilex/) | **ReconcileX 跨系统业财智能对账与异常处理平台（V1.2.1 + Hybrid 实机接入）** | **已实现（已实机部署验证）** |
 | [`apps/iam-admin/`](apps/iam-admin/) | **EAOP 集团 IAM 可视化管理控制台（Vue 3 + Element Plus + 独立容器部署）** | **已实现（Phase 2.5 · 已实机部署）** |
 | [`platform/iam/`](platform/iam/) & [`shared/iam_sdk/`](shared/iam_sdk/) | **集团统一身份认证、三级租户（集团总部↔子公司）、组织树、RBAC/SoD 与安全审计中心** | **已实现（Phase 2 / 2.5 · 已实机部署）** |
 | `docs/architecture/`、`docs/iam/`、`docs/ai/` & `docs/audit/` | 集团架构文档体系、Phase 2.5/Phase 3 M1–M4 专题设计/实现文档、验收报告与 CI 流水线 | **持续完善** |
 | `platform/workflow/` & `platform/approval/` | 通用工作流引擎与集团跨应用分级审批中心 | **未来规划** |
-| `ai/orchestration/`、`knowledge-base/`、`rag-engine/`、`memory/` | 多 Agent 编排、企业知识库、RAG 检索与五层受控记忆（M5–M7） | **待建设（规划中）** |
+| `ai/knowledge-base/`、`rag-engine/`、`memory/` | 企业知识库、RAG 检索与五层受控记忆（M6–M7） | **待建设（规划中）** |
 | `data/` | 数据接入与交换、数据治理、数据质量、数据血缘、元数据管理 | **未来规划** |
 | `infrastructure/` | 集团统一 Docker、Nginx、监控观测、集中日志与运维脚本 | **未来规划** |
 | `shared/` | 跨应用契约（Contracts）、共享 Schema 与公共工具库 | **未来规划** |
