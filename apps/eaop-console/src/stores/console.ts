@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { checkAiGatewayHealthApi } from '@/api/aiGateway'
 import { checkIamHealthApi } from '@/api/iam'
+import { checkObsHealthApi } from '@/api/observability'
 import type { SystemServiceHealth } from '@/types/console'
 
 const MOTION_STORAGE_KEY = 'eaop_console_motion_mode'
@@ -68,6 +69,22 @@ export const useConsoleStore = defineStore('eaop-console-ui', () => {
       checkingHealth.value = false
     }
 
+    let obsStatus: SystemServiceHealth['status'] = 'NOT_CONNECTED'
+    let obsDetail = 'AI Observability (M7) 服务未启动或未配置 /obs-api 代理'
+    try {
+      const oh = await checkObsHealthApi()
+      if (oh.status === 'ready') {
+        obsStatus = 'HEALTHY'
+        obsDetail = `Observability 就绪 · DB: ${oh.database ?? 'ok'} · Redis: ${oh.redis ?? 'ok'}`
+      } else {
+        obsStatus = 'DEGRADED'
+        obsDetail = `Observability 降级 · 状态: ${oh.status}`
+      }
+    } catch {
+      obsStatus = 'NOT_CONNECTED'
+      obsDetail = 'AI Observability (M7) 暂未连接（待启动或部署 /obs-api）'
+    }
+
     servicesHealth.value = [
       {
         key: 'iam',
@@ -99,6 +116,14 @@ export const useConsoleStore = defineStore('eaop-console-ui', () => {
         layer: 'L2_AI',
         status: aiStatus,
         detail: aiDetail,
+        checked_at: checkedAt,
+      },
+      {
+        key: 'observability',
+        name: 'EAOP 统一 AI Observability 引擎 (M7)',
+        layer: 'L2_AI',
+        status: obsStatus,
+        detail: obsDetail,
         checked_at: checkedAt,
       },
     ]
