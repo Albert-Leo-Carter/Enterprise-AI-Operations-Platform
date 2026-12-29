@@ -7,17 +7,24 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlparse
 from uuid import UUID
 
 import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.core.errors import AgentErrorCode, AgentEngineError, ForbiddenError, ValidationAgentError
 from app.core.iam_auth import AgentIdentity
 from app.core.rls import apply_async_agent_rls_context
-from app.core.security import redact_sensitive_structure, redact_sensitive_text, validate_tool_endpoint
-from app.models.agent import AgentTool, AgentToolCall
+from app.core.security import (
+    canonical_tool_args_sha256,
+    redact_sensitive_structure,
+    redact_sensitive_text,
+    validate_tool_endpoint,
+)
+from app.models.agent import AgentApproval, AgentTool, AgentToolCall
 
 
 @dataclass(frozen=True)
@@ -249,10 +256,118 @@ class ToolExecutor:
         step_number: int,
         approval_id: UUID | None = None,
         tool_call_id: str | None = None,
+        agent_tool_allowlist: list[str] | None = None,
     ) -> ToolExecutionResult:
+        # Defense-in-depth re-verification at execution boundary (M4-01/M4-04):
+        # NEVER assume upstream policy gate was not bypassed or state was not tampered with.
+        await apply_async_agent_rls_context(session, identity.tenant_id)
+        if not tool.enabled:
+            reason = f"Tool '{tool.tool_name}' is disabled"
+            await self._record_audit(
+                session,
+                identity=identity,
+                run_id=run_id,
+                agent_id=agent_id,
+                tool_id=tool.id,
+                tool_name=tool.tool_name,
+                tool_type=tool.tool_type,
+                step_number=step_number,
+                input_args=args,
+                output_summary={},
+                status="DENIED_PERMISSION",
+                duration_ms=0,
+                error_message=reason,
+            )
+            raise ForbiddenError(reason, code=AgentErrorCode.TOOL_PERMISSION_DENIED)
+
+        if agent_tool_allowlist is not None and tool.tool_name not in agent_tool_allowlist:
+            reason = f"Agent is not authorized to call tool '{tool.tool_name}'"
+            await self._record_audit(
+                session,
+                identity=identity,
+                run_id=run_id,
+                agent_id=agent_id,
+                tool_id=tool.id,
+                tool_name=tool.tool_name,
+                tool_type=tool.tool_type,
+                step_number=step_number,
+                input_args=args,
+                output_summary={},
+                status="DENIED_PERMISSION",
+                duration_ms=0,
+                error_message=reason,
+            )
+            raise ForbiddenError(reason, code=AgentErrorCode.TOOL_PERMISSION_DENIED)
+
+        missing_perms = [p for p in (tool.permissions or []) if p not in identity.permissions]
+        if missing_perms or identity.is_hq_supervisory:
+            reason = (
+                "Supervisory read-only session cannot invoke mutating/restricted tools"
+                if identity.is_hq_supervisory
+                else f"User lacks IAM tool permission(s): {missing_perms}"
+            )
+            await self._record_audit(
+                session,
+                identity=identity,
+                run_id=run_id,
+                agent_id=agent_id,
+                tool_id=tool.id,
+                tool_name=tool.tool_name,
+                tool_type=tool.tool_type,
+                step_number=step_number,
+                input_args=args,
+                output_summary={},
+                status="DENIED_PERMISSION",
+                duration_ms=0,
+                error_message=reason,
+            )
+            raise ForbiddenError(reason, code=AgentErrorCode.TOOL_PERMISSION_DENIED)
+
+        needs_approval = bool(tool.requires_approval) or tool.risk_level.upper() == "HIGH"
+        if needs_approval:
+            approval_row: AgentApproval | None = None
+            if approval_id is not None:
+                approval_row = await session.scalar(
+                    select(AgentApproval).where(
+                        AgentApproval.tenant_id == identity.tenant_id,
+                        AgentApproval.id == approval_id,
+                        AgentApproval.run_id == run_id,
+                        AgentApproval.tool_name == tool.tool_name,
+                    )
+                )
+            args_hash = canonical_tool_args_sha256(args)
+            stored_hash = (approval_row.proposed_action or {}).get("args_sha256") if approval_row else None
+            stored_tcid = (approval_row.proposed_action or {}).get("tool_call_id") if approval_row else None
+            valid_approval = (
+                approval_row is not None
+                and approval_row.status == "APPROVED"
+                and approval_row.reviewed_by is not None
+                and approval_row.reviewed_by != approval_row.requested_by
+                and (not stored_hash or stored_hash == args_hash)
+                and (not stored_tcid or not tool_call_id or stored_tcid == tool_call_id)
+            )
+            if not valid_approval:
+                reason = f"High-risk tool '{tool.tool_name}' requires a verified APPROVED HITL record (SoD enforced)"
+                await self._record_audit(
+                    session,
+                    identity=identity,
+                    run_id=run_id,
+                    agent_id=agent_id,
+                    tool_id=tool.id,
+                    tool_name=tool.tool_name,
+                    tool_type=tool.tool_type,
+                    step_number=step_number,
+                    input_args=args,
+                    output_summary={},
+                    status="DENIED_PERMISSION",
+                    approval_id=approval_id,
+                    duration_ms=0,
+                    error_message=reason,
+                )
+                raise ForbiddenError(reason, code=AgentErrorCode.TOOL_PERMISSION_DENIED)
+
         # Side-effect idempotency guard: if this exact (run_id, step_number, tool_name, args)
         # already SUCCEEDED before a worker crash, replay persisted receipt without re-invoking!
-        await apply_async_agent_rls_context(session, identity.tenant_id)
         redacted_input = redact_sensitive_structure(args)
         existing_calls = (
             await session.scalars(
@@ -399,14 +514,22 @@ class ToolExecutor:
         if ttype == "INTERNAL_REST":
             endpoint = validate_tool_endpoint(str(cfg.get("endpoint") or ""))
             method = str(cfg.get("method") or "POST").upper()
+            parsed_host = (urlparse(endpoint).hostname or "").strip().lower().rstrip(".")
+            allowed_internal_hosts = get_settings().allowed_internal_tool_hosts
             headers = {
                 "Content-Type": "application/json",
-                "Authorization": f"Bearer {identity.raw_bearer_token}",
                 "X-Trace-Id": identity.trace_id,
                 "X-EAOP-App-Id": identity.application_id,
                 **({"X-Idempotency-Key": idempotency_key} if idempotency_key else {}),
             }
-            client_kwargs: dict[str, Any] = {"timeout": float(tool.timeout_seconds), "trust_env": False}
+            # M4-02: Only forward user RS256 Bearer JWT to explicitly allowlisted internal hosts!
+            if parsed_host and parsed_host in allowed_internal_hosts and identity.raw_bearer_token:
+                headers["Authorization"] = f"Bearer {identity.raw_bearer_token}"
+            client_kwargs: dict[str, Any] = {
+                "timeout": float(tool.timeout_seconds),
+                "trust_env": False,
+                "follow_redirects": False,
+            }
             if self._http_transport is not None:
                 client_kwargs["transport"] = self._http_transport
             async with httpx.AsyncClient(**client_kwargs) as client:
@@ -414,6 +537,11 @@ class ToolExecutor:
                     resp = await client.get(endpoint, params=args, headers=headers)
                 else:
                     resp = await client.request(method, endpoint, json=args, headers=headers)
+            if 300 <= resp.status_code < 400:
+                raise ValidationAgentError(
+                    f"INTERNAL_REST tool HTTP redirect ({resp.status_code}) blocked by SSRF policy",
+                    code=AgentErrorCode.SSRF_BLOCKED,
+                )
             if resp.status_code >= 400:
                 raise AgentEngineError(
                     f"INTERNAL_REST tool HTTP {resp.status_code}: {redact_sensitive_text(resp.text)[:200]}",
@@ -438,11 +566,20 @@ class ToolExecutor:
                 "X-Tenant-Code": identity.tenant_code,
                 **({"X-Idempotency-Key": idempotency_key} if idempotency_key else {}),
             }
-            client_kwargs = {"timeout": float(tool.timeout_seconds), "trust_env": False}
+            client_kwargs = {
+                "timeout": float(tool.timeout_seconds),
+                "trust_env": False,
+                "follow_redirects": False,
+            }
             if self._http_transport is not None:
                 client_kwargs["transport"] = self._http_transport
             async with httpx.AsyncClient(**client_kwargs) as client:
                 resp = await client.post(endpoint, headers=headers, json=rpc_body)
+            if 300 <= resp.status_code < 400:
+                raise ValidationAgentError(
+                    f"MCP endpoint HTTP redirect ({resp.status_code}) blocked by SSRF policy",
+                    code=AgentErrorCode.SSRF_BLOCKED,
+                )
             if resp.status_code >= 400:
                 raise AgentEngineError(
                     f"MCP endpoint HTTP {resp.status_code}", code=AgentErrorCode.TOOL_EXECUTION_ERROR, status_code=502

@@ -202,12 +202,15 @@ async def test_claude_adapter_native_messages_and_sse() -> None:
     req = UnifiedChatRequest(request_id="gwreq-cl", messages=[ChatMessage(role="user", content="hello")])
     res = await adapter.chat(cfg, req)
     assert res.content == "Claude native reply"
+    # MGW-06: input_tokens normalized to total input (uncached 80 + cache_read 30 = 110)
+    assert res.usage.input_tokens == 110
     assert res.usage.cached_tokens == 30
 
     evts = [e async for e in adapter.stream_chat(cfg, req)]
     assert "".join(e.data["delta"] for e in evts if e.event == "content_delta") == "Claude Streams"
     usage = next(e for e in evts if e.event == "usage")
-    assert usage.data["input_tokens"] == 50 and usage.data["output_tokens"] == 9 and usage.data["cached_tokens"] == 10
+    # MGW-06: streaming input_tokens normalized to total input (uncached 50 + cache_read 10 = 60)
+    assert usage.data["input_tokens"] == 60 and usage.data["output_tokens"] == 9 and usage.data["cached_tokens"] == 10
 
 
 @pytest.mark.asyncio

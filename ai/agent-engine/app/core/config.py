@@ -24,6 +24,7 @@ class Settings(BaseSettings):
     # Redis coordination (dedicated prefix `eaop:ai:agent:`, bounded TTLs, NEVER FLUSHDB/FLUSHALL)
     REDIS_URL: str = ""
     REDIS_KEY_PREFIX: str = "eaop:ai:agent:"
+    COORDINATOR_FAIL_CLOSED_ON_REDIS_ERROR: bool = True
 
     # M3 Unified Model Gateway (ZERO duplicate provider adapters in Agent Engine!)
     MODEL_GATEWAY_URL: str = "http://127.0.0.1:8095"

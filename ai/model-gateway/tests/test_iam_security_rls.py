@@ -499,3 +499,104 @@ async def test_live_pg16_rls_negative_control_detects_broken_policy() -> None:
         finally:
             await app_engine.dispose()
             await owner_engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_live_pg16_five_concurrent_slow_invocations_no_row_lock_blocking() -> None:
+    """T-06 / MGW-01: On live PG16, 5 concurrent slow (0.4s) LLM calls on a 2-conn pool complete in parallel without row-lock or pool blocking."""
+    import asyncio
+    import time
+    from decimal import Decimal
+    from cryptography.fernet import Fernet
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+    from app.adapters import ChatMessage
+    from app.core.rls import apply_async_ai_rls_context
+    from app.routing.rate_limiter import GatewayRateLimiter
+    from app.security.crypto import KeyVault
+    from app.services import invocation_service, registry_service
+
+    app_url = _require_live_pg16_url("AI_PG16_TEST_APP_URL")
+    # Small pool (pool_size=2, max_overflow=0): if DB connections/transactions were held during 0.4s HTTP,
+    # 5 concurrent requests would serialize to >= 1.2s (or >= 2.0s under key row-lock contention)!
+    engine = create_async_engine(app_url, pool_size=2, max_overflow=0, pool_timeout=10.0)
+    sf = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+    tid = uuid4()
+    uid = uuid4()
+    vault = KeyVault([Fernet.generate_key().decode("ascii")], active_key_id="mk-pg-conc")
+    try:
+        async with sf() as setup_session:
+            provider, _ = await registry_service.create_provider(
+                setup_session,
+                tenant_id=tid,
+                actor_user_id=uid,
+                code=f"pg-conc-{uuid4().hex[:6]}",
+                name="PG16 Concurrency Provider",
+                provider_type="openai_compatible",
+                base_url="https://93.184.216.34/v1",
+                api_key="sk-pg-conc-secret-9999",
+                vault=vault,
+            )
+            model, _ = await registry_service.register_model(
+                setup_session,
+                tenant_id=tid,
+                actor_user_id=uid,
+                provider_id=provider.id,
+                model_name=f"pg-conc-model-{uuid4().hex[:6]}",
+                display_name="PG16 Concurrency Model",
+                model_type="CHAT",
+                endpoint="https://93.184.216.34/v1",
+                protocol="openai_compatible",
+                capabilities={"chat": True},
+                context_window=8192,
+                max_output_tokens=512,
+                currency="USD",
+                input_price_per_1m=Decimal("1.00"),
+                output_price_per_1m=Decimal("2.00"),
+                cached_input_price_per_1m=Decimal("0.20"),
+            )
+            model.endpoint = "https://slow-mock-llm.invalid/v1"
+            await setup_session.commit()
+            model_name = model.model_name
+
+        async def _slow_handler(_req: httpx.Request) -> httpx.Response:
+            await asyncio.sleep(0.4)
+            return httpx.Response(
+                200,
+                json={
+                    "id": "cmpl-slow",
+                    "model": model_name,
+                    "choices": [{"message": {"content": "slow-ok"}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 12, "completion_tokens": 6},
+                },
+            )
+
+        transport = httpx.MockTransport(_slow_handler)
+        limiter = GatewayRateLimiter(redis_url="")
+
+        async def _one_call(i: int) -> dict[str, object]:
+            async with sf() as req_session:
+                return await invocation_service.invoke_chat_completion(
+                    req_session,
+                    tenant_id=tid,
+                    user_id=uid,
+                    application_id="pg16_conc_test",
+                    trace_id=f"tr-pg-conc-{i}",
+                    messages=[ChatMessage(role="user", content=f"concurrent slow call {i}")],
+                    model_name=model_name,
+                    rate_limiter=limiter,
+                    vault=vault,
+                    http_transport=transport,
+                )
+
+        t0 = time.perf_counter()
+        results = await asyncio.gather(*[_one_call(i) for i in range(5)])
+        elapsed = time.perf_counter() - t0
+
+        assert len(results) == 5
+        assert all(r["content"] == "slow-ok" for r in results)
+        # 5 parallel 0.4s HTTP calls on a 2-connection pool MUST finish well under 1.1s (serialized >= 1.2s, row-locked >= 2.0s)
+        assert elapsed < 1.1, f"MGW-01 regression: 5 concurrent slow calls took {elapsed:.3f}s (pool/row-lock held during HTTP!)"
+    finally:
+        await engine.dispose()

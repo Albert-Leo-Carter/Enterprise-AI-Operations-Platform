@@ -330,6 +330,15 @@ async def test_redis_disconnect_resets_pool_and_recovers_on_reconnect() -> None:
             self.counters[k] = val
             return True
 
+        async def eval(self, script: str, numkeys: int, *args):
+            if not self.alive:
+                raise RedisConnError("Broken pipe during Lua eval")
+            if "ZREMRANGEBYSCORE" in script:
+                return ["OK"]
+            for ck in args[:numkeys]:
+                self.counters[ck] = max(0, self.counters.get(ck, 0) - 1)
+            return 1
+
     clients = [_FlakyRedis(alive=False), _FlakyRedis(alive=False), _FlakyRedis(alive=True)]
     idx = {"n": 0}
     limiter = GatewayRateLimiter(redis_url="redis://127.0.0.1:6391/1", key_prefix="eaop:ai:gateway:")
@@ -373,6 +382,22 @@ async def test_live_redis7_sliding_window_and_acl_prefix() -> None:
         await limiter.release(conc)
         with pytest.raises(RateLimitExceededError):
             await limiter.acquire(spec, request_id="live-2", estimated_tokens=100)
+
+        # MGW-03: Verify two-phase Lua atomicity on live Redis 7 (scope 2 reject leaves scope 1 untouched)
+        scope_clean = f"live-clean:{uuid4().hex[:8]}"
+        spec_clean = QuotaCheckSpec(scope_label=scope_clean, scope_key=scope_clean, rpm_limit=1, tpm_limit=5000, max_concurrency=1)
+        with pytest.raises(RateLimitExceededError):
+            await limiter.acquire([spec_clean, spec[0]], request_id="live-atomic-reject", estimated_tokens=100)
+        # scope_clean must still be completely untouched (RPM=0/1)
+        conc_clean = await limiter.acquire([spec_clean], request_id="live-clean-ok", estimated_tokens=100)
+        await limiter.release(conc_clean)
+        r_clean = limiter._get_redis()
+        if r_clean is not None:
+            await r_clean.delete(
+                limiter.make_key("rpm", scope_clean),
+                limiter.make_key("tpm", scope_clean),
+                limiter.make_key("conc", scope_clean),
+            )
     finally:
         r = limiter._get_redis()
         if r is not None:
