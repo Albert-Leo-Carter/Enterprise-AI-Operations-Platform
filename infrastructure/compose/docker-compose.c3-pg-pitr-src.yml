@@ -48,7 +48,7 @@ services:
       - -c
       - archive_timeout=60
       - -c
-      - "archive_command=test ! -f /var/lib/postgresql/wal_archive/%f && cp %p /var/lib/postgresql/wal_archive/%f.tmp && (cd /var/lib/postgresql/wal_archive && sha256sum %f.tmp | sed 's/\\.tmp//' > %f.sha256.tmp && mv %f.sha256.tmp %f.sha256 && mv %f.tmp %f)"
+      - "archive_command=test ! -f /var/lib/postgresql/wal_archive/%f && cp %p /var/lib/postgresql/wal_archive/%f.tmp && sync /var/lib/postgresql/wal_archive/%f.tmp && (cd /var/lib/postgresql/wal_archive && sha256sum %f.tmp | sed 's/\\.tmp//' > %f.sha256.tmp && sync %f.sha256.tmp && mv %f.sha256.tmp %f.sha256 && mv %f.tmp %f && sync .)"
       - -c
       - fsync=on
       - -c

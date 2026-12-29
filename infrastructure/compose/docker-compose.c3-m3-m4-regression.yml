@@ -68,22 +68,17 @@ services:
     privileged: false
     security_opt:
       - no-new-privileges:true
-    command:
-      - redis-server
-      - --requirepass
-      - ${C3_REG_REDIS_PASS:?C3_REG_REDIS_PASS must be provided via ephemeral env file}
-      - --maxmemory
-      - 64mb
-      - --maxmemory-policy
-      - noeviction
-      - --appendonly
-      - "no"
-      - --save
-      - ""
+    command: ["redis-server", "/usr/local/etc/redis/redis.conf"]
     ports:
       - "127.0.0.1:16381:6379"
     volumes:
       - eaop_c3_reg_redis_data:/data
+      - ../docker/c2-remediation/redis/redis-iam.c2r.conf:/usr/local/etc/redis/redis.conf:ro
+      - ${C3_REG_REDIS_ACL_FILE:?C3_REG_REDIS_ACL_FILE must point to chmod-600 users.acl}:/usr/local/etc/redis/users.acl:ro
+      - ../docker/c2-remediation/redis/eaop_redis_healthcheck.sh:/usr/local/bin/eaop_redis_healthcheck.sh:ro
+      - ${C3_REG_REDIS_HC_PASS_FILE:?C3_REG_REDIS_HC_PASS_FILE must point to chmod-600 healthcheck.pass}:/run/secrets/redis_healthcheck_pass:ro
+    tmpfs:
+      - /run/redis:uid=999,gid=1000,mode=0700
     networks:
       - eaop_c3_m3m4_reg_net
     mem_limit: 128m
@@ -96,13 +91,11 @@ services:
         max-size: "10m"
         max-file: "5"
     healthcheck:
-      test: ["CMD-SHELL", "redis-cli -a \"$C3_REG_REDIS_PASS\" ping | grep -q PONG"]
+      test: ["CMD", "/usr/local/bin/eaop_redis_healthcheck.sh"]
       interval: 5s
       timeout: 3s
       retries: 10
       start_period: 5s
-    environment:
-      C3_REG_REDIS_PASS: ${C3_REG_REDIS_PASS:?C3_REG_REDIS_PASS must be provided via ephemeral env file}
 
   eaop-c3-jwks-reg:
     image: eaop-ai-api:phase3-95cfcca
@@ -145,8 +138,7 @@ services:
       PORT: "8095"
       DATABASE_URL: postgresql+asyncpg://eaop_ai_app:${C3_REG_AI_APP_PASS:?C3_REG_AI_APP_PASS required}@eaop-c3-pg-reg:5432/eaop_ai
       SYNC_DATABASE_URL: postgresql+psycopg://eaop_ai_app:${C3_REG_AI_APP_PASS:?C3_REG_AI_APP_PASS required}@eaop-c3-pg-reg:5432/eaop_ai
-      MIGRATION_DATABASE_URL: postgresql+psycopg://eaop_ai_owner:${C3_REG_AI_OWN_PASS:?C3_REG_AI_OWN_PASS required}@eaop-c3-pg-reg:5432/eaop_ai
-      REDIS_URL: redis://:${C3_REG_REDIS_PASS:?C3_REG_REDIS_PASS required}@eaop-c3-redis-reg:6379/1
+      REDIS_URL: redis://eaop_ai_gw:${C3_REG_REDIS_GW_PASS:?C3_REG_REDIS_GW_PASS required}@eaop-c3-redis-reg:6379/1
       REDIS_KEY_PREFIX: "eaop:ai:gateway:"
       GATEWAY_ENCRYPTION_KEYS: ${C3_REG_FERNET_KEY:?C3_REG_FERNET_KEY required}
       GATEWAY_ENCRYPTION_KEY_ID: c307-ephemeral-v1
@@ -197,8 +189,7 @@ services:
       PORT: "8096"
       DATABASE_URL: postgresql+asyncpg://eaop_ai_app:${C3_REG_AI_APP_PASS:?C3_REG_AI_APP_PASS required}@eaop-c3-pg-reg:5432/eaop_ai
       SYNC_DATABASE_URL: postgresql+psycopg://eaop_ai_app:${C3_REG_AI_APP_PASS:?C3_REG_AI_APP_PASS required}@eaop-c3-pg-reg:5432/eaop_ai
-      MIGRATION_DATABASE_URL: postgresql+psycopg://eaop_ai_owner:${C3_REG_AI_OWN_PASS:?C3_REG_AI_OWN_PASS required}@eaop-c3-pg-reg:5432/eaop_ai
-      REDIS_URL: redis://:${C3_REG_REDIS_PASS:?C3_REG_REDIS_PASS required}@eaop-c3-redis-reg:6379/2
+      REDIS_URL: redis://eaop_ai_agent:${C3_REG_REDIS_AGENT_PASS:?C3_REG_REDIS_AGENT_PASS required}@eaop-c3-redis-reg:6379/2
       REDIS_KEY_PREFIX: "eaop:ai:agent:"
       MODEL_GATEWAY_URL: http://eaop-c3-m3-api:8095
       ALLOW_MOCK_GATEWAY_FALLBACK: "false"

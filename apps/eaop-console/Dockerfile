@@ -10,6 +10,7 @@ RUN npm run build
 
 # Runtime stage (reuses nginx:1.27-alpine)
 FROM nginx:1.27-alpine
+COPY security_headers.conf /etc/nginx/security_headers.conf
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=builder /app/dist /usr/share/nginx/html
 

@@ -221,7 +221,7 @@ cmd_check_archiver() {
   local sql="SELECT current_setting('archive_mode') || '|' || current_setting('archive_timeout') || '|' || current_setting('wal_level') || '|' || archived_count || '|' || COALESCE(last_archived_wal,'') || '|' || COALESCE(to_char(last_archived_time AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),'') || '|' || failed_count || '|' || COALESCE(last_failed_wal,'') FROM pg_stat_archiver;"
   local row
   if [[ -n "${PGPASSWORD:-}" ]]; then
-    row="$(docker exec -e PGPASSWORD="${PGPASSWORD}" "$instance" psql -U "$pg_user" -d postgres -Atc "$sql")"
+    row="$(docker exec -e PGPASSWORD "$instance" psql -U "$pg_user" -d postgres -Atc "$sql")"
   else
     row="$(docker exec "$instance" psql -U "$pg_user" -d postgres -Atc "$sql")"
   fi

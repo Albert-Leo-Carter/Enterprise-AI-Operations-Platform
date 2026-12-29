@@ -99,6 +99,48 @@ exit 0
 """,
         )
 
+        # 2b. Mock `age` and `gpg` for C3-04 static encryption pipeline tests
+        _write_lf(
+            self.mock_bin / "age",
+            """#!/usr/bin/env bash
+out=""
+in_file=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -r) shift 2 ;;
+    -o) out="$2"; shift 2 ;;
+    *) in_file="$1"; shift 1 ;;
+  esac
+done
+if [ "${MOCK_AGE_RC:-0}" != "0" ]; then
+  echo "age: error: simulated encryption failure" >&2
+  exit "${MOCK_AGE_RC}"
+fi
+printf 'AGE-ENCRYPTED:' > "$out"
+cat "$in_file" >> "$out"
+exit 0
+""",
+        )
+
+        _write_lf(
+            self.mock_bin / "gpg",
+            """#!/usr/bin/env bash
+out=""
+in_file=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --batch|--yes|-e) shift 1 ;;
+    --trust-model|-r) shift 2 ;;
+    -o) out="$2"; shift 2 ;;
+    *) in_file="$1"; shift 1 ;;
+  esac
+done
+printf 'GPG-ENCRYPTED:' > "$out"
+cat "$in_file" >> "$out"
+exit 0
+""",
+        )
+
         # 3. Mock `pg_restore` supporting --list for --verify-only mode
         _write_lf(
             self.mock_bin / "pg_restore",
@@ -217,6 +259,25 @@ if [[ "$full_args" == *"pg_restore "* ]]; then
 fi
 
 if [[ "$full_args" == *"psql "* ]]; then
+  if [[ "$full_args" == *"ASSERT_SQL"* ]]; then
+    echo "${MOCK_DB_ASSERT_ROW:-8|0|5|2}"
+    exit 0
+  fi
+  if [[ "$full_args" == *"alembic_version%"* ]]; then
+    echo "alembic_version"
+    exit 0
+  fi
+  if [[ "$full_args" == *"string_agg(version_num"* ]]; then
+    echo "0001_init_mock"
+    exit 0
+  fi
+  if [[ "$full_args" == *"ON_ERROR_STOP=0"* ]]; then
+    cat >/dev/null || true
+    if [ -n "${MOCK_GLOBALS_STDERR:-}" ]; then
+      printf '%s\n' "${MOCK_GLOBALS_STDERR}" >&2
+    fi
+    exit "${MOCK_GLOBALS_RC:-0}"
+  fi
   cat >/dev/null || true
   exit 0
 fi
@@ -291,7 +352,7 @@ def test_01_normal_backup_full_single_and_historical_protection(tmp_path: Path) 
     # Historical manual backup MUST remain untouched!
     assert (legacy_dir / "eaop_iam.dump").is_file()
 
-    # Production-read mode with explicit confirmation + instance=all dumps both instances & all 3 DBs
+    # Production-read mode with explicit confirmation + instance=all defaults to static encryption (age)
     res_prod = mock.run_script(
         BACKUP_SCRIPT,
         [
@@ -300,15 +361,24 @@ def test_01_normal_backup_full_single_and_historical_protection(tmp_path: Path) 
             "--instance", "all",
             "--database", "all",
             "--output-dir", _to_posix(out_dir),
+            "--encrypt-recipient", "age1mockpublickey000000000000000000000000000000000000000000000",
+            "--gateway-key-id", "prod-mk-2026-v2",
         ],
     )
     assert res_prod.returncode == 0, res_prod.stderr
     pdir = _extract_backup_dir(res_prod.stdout)
-    assert (pdir / "globals_eaop-iam-postgres.sql").is_file()
-    assert (pdir / "globals_reconcilex-postgres.sql").is_file()
-    assert (pdir / "eaop-iam-postgres__eaop_iam.dump").is_file()
-    assert (pdir / "eaop-iam-postgres__eaop_ai.dump").is_file()
-    assert (pdir / "reconcilex-postgres__reconcilex.dump").is_file()
+    assert (pdir / "globals_eaop-iam-postgres.sql.age").is_file()
+    assert (pdir / "globals_reconcilex-postgres.sql.age").is_file()
+    assert (pdir / "eaop-iam-postgres__eaop_iam.dump.age").is_file()
+    assert (pdir / "eaop-iam-postgres__eaop_ai.dump.age").is_file()
+    assert (pdir / "reconcilex-postgres__reconcilex.dump.age").is_file()
+    assert not (pdir / "eaop-iam-postgres__eaop_iam.dump").exists()
+    pmanifest = json.loads((pdir / "manifest.json").read_text(encoding="utf-8"))
+    assert pmanifest["encryption"]["enabled"] is True
+    assert pmanifest["encryption"]["tool"] == "age"
+    assert pmanifest["gateway_encryption_key_custody"]["gateway_encryption_key_id"] == "prod-mk-2026-v2"
+    assert pmanifest["gateway_encryption_key_custody"]["custody_metadata_recorded"] is True
+    assert pmanifest["gateway_encryption_key_custody"]["key_material_stored_in_backup"] is False
 
 
 # ---------------------------------------------------------------------------
@@ -744,3 +814,204 @@ def test_17_verify_only_rejects_dump_pg_major_version_mismatch(tmp_path: Path) -
     assert r_bad.returncode == 22
     report = json.loads((bdir / "restore_verify_report.json").read_text(encoding="utf-8"))
     assert report["status"] == "FAILED_VERSION" and report["pg_major_version"] == "15"
+
+
+# ---------------------------------------------------------------------------
+# 18. QSR-W5 C3-01 (COR-05): Exact <inst>__<db>.dump -> globals_<inst>.sql matching
+# ---------------------------------------------------------------------------
+def test_18_c301_exact_globals_matching_in_multi_instance_backup(tmp_path: Path) -> None:
+    mock = MockEnv(tmp_path)
+    bdir = tmp_path / "dual_inst_bak"
+    bdir.mkdir()
+    files = {
+        "globals_eaop-c3-a.sql": b"CREATE ROLE eaop_iam_app LOGIN;\n",
+        "globals_eaop-c3-b.sql": b"CREATE ROLE reconcilex_app LOGIN;\n",
+        "eaop-c3-a__eaop_iam.dump": b"PGDMP\x01\x0f\x00iam_dump",
+        "eaop-c3-b__reconcilex.dump": b"PGDMP\x01\x0f\x00rx_dump",
+    }
+    sums = ""
+    for name, data in files.items():
+        (bdir / name).write_bytes(data)
+        sums += f"{hashlib.sha256(data).hexdigest()}  {name}\n"
+    (bdir / "SHA256SUMS").write_bytes(sums.encode("utf-8"))
+
+    r_ok = mock.run_script(
+        RESTORE_SCRIPT,
+        [
+            "--backup-dir", _to_posix(bdir),
+            "--source-db", "reconcilex",
+            "--target-container", "eaop-c3-pg-dst",
+            "--target-db", "reconcilex_restore_verify",
+        ],
+    )
+    assert r_ok.returncode == 0, r_ok.stderr
+    report = json.loads((bdir / "restore_verify_report.json").read_text(encoding="utf-8"))
+    assert report["dump_file"] == "eaop-c3-b__reconcilex.dump"
+    assert report["globals_file"] == "globals_eaop-c3-b.sql"
+
+    # Remove globals_eaop-c3-b.sql -> must fail with exit 19 instead of silently picking globals_eaop-c3-a.sql!
+    (bdir / "globals_eaop-c3-b.sql").unlink()
+    r_miss = mock.run_script(
+        RESTORE_SCRIPT,
+        ["--backup-dir", _to_posix(bdir), "--source-db", "reconcilex", "--verify-only"],
+    )
+    assert r_miss.returncode == 19
+    assert "globals_eaop-c3-b.sql" in r_miss.stderr
+
+
+# ---------------------------------------------------------------------------
+# 19. QSR-W5 C3-01 (COR-05): Globals psql stderr allows 'already exists' only, else exit 26
+# ---------------------------------------------------------------------------
+def test_19_c301_globals_psql_filters_already_exists_and_fails_on_real_error(tmp_path: Path) -> None:
+    mock = MockEnv(tmp_path)
+    out_dir = tmp_path / "bak"
+    out_dir.mkdir()
+    r_ok = mock.run_script(
+        BACKUP_SCRIPT,
+        ["--mode", "isolated", "--instance", "eaop-c3-pg-src", "--database", "eaop_ai", "--output-dir", _to_posix(out_dir)],
+    )
+    assert r_ok.returncode == 0
+    bdir = _extract_backup_dir(r_ok.stdout)
+
+    # Benign "already exists" passes
+    r_benign = mock.run_script(
+        RESTORE_SCRIPT,
+        ["--backup-dir", _to_posix(bdir), "--target-container", "eaop-c3-pg-dst", "--target-db", "eaop_ai_restore_verify"],
+        extra_env={"MOCK_GLOBALS_STDERR": 'ERROR:  role "eaop_ai_app" already exists', "MOCK_GLOBALS_RC": "0"},
+    )
+    assert r_benign.returncode == 0, r_benign.stderr
+
+    # Real SQL error (permission denied) MUST exit 26
+    r_err = mock.run_script(
+        RESTORE_SCRIPT,
+        ["--backup-dir", _to_posix(bdir), "--target-container", "eaop-c3-pg-dst", "--target-db", "eaop_ai_restore_verify"],
+        extra_env={"MOCK_GLOBALS_STDERR": "ERROR:  permission denied to create role", "MOCK_GLOBALS_RC": "0"},
+    )
+    assert r_err.returncode == 26
+    report = json.loads((bdir / "restore_verify_report.json").read_text(encoding="utf-8"))
+    assert report["status"] == "FAILED_GLOBALS_APPLY"
+
+
+# ---------------------------------------------------------------------------
+# 20. QSR-W5 C3-02 (COR-05): Multi-DB restore requires --source-db; --verify-only verifies all dumps
+# ---------------------------------------------------------------------------
+def test_20_c302_multi_db_requires_source_db_and_verify_only_checks_all(tmp_path: Path) -> None:
+    mock = MockEnv(tmp_path)
+    out_dir = tmp_path / "bak"
+    out_dir.mkdir()
+    r_bak = mock.run_script(
+        BACKUP_SCRIPT,
+        ["--mode", "isolated", "--instance", "eaop-c3-pg-src", "--database", "all", "--output-dir", _to_posix(out_dir)],
+    )
+    assert r_bak.returncode == 0
+    bdir = _extract_backup_dir(r_bak.stdout)
+
+    # Restore without --source-db MUST fail with exit 2
+    r_ambig = mock.run_script(
+        RESTORE_SCRIPT,
+        ["--backup-dir", _to_posix(bdir), "--target-container", "eaop-c3-pg-dst", "--target-db", "eaop_c3_verify"],
+    )
+    assert r_ambig.returncode == 2
+    assert "--source-db is REQUIRED" in r_ambig.stderr
+
+    # --verify-only without --source-db iterates and verifies ALL 3 dumps
+    r_all = mock.run_script(RESTORE_SCRIPT, ["--backup-dir", _to_posix(bdir), "--verify-only"])
+    assert r_all.returncode == 0, r_all.stderr
+    report = json.loads((bdir / "restore_verify_report.json").read_text(encoding="utf-8"))
+    assert report["verified_dumps_count"] == 3
+
+
+# ---------------------------------------------------------------------------
+# 21. QSR-W5 C3-02 (COR-05): Built-in post-restore in-DB SQL assertions
+# ---------------------------------------------------------------------------
+def test_21_c302_post_restore_in_db_sql_assertions(tmp_path: Path) -> None:
+    mock = MockEnv(tmp_path)
+    out_dir = tmp_path / "bak"
+    out_dir.mkdir()
+    r_bak = mock.run_script(
+        BACKUP_SCRIPT,
+        ["--mode", "isolated", "--instance", "eaop-c3-pg-src", "--database", "eaop_ai", "--output-dir", _to_posix(out_dir)],
+    )
+    assert r_bak.returncode == 0
+    bdir = _extract_backup_dir(r_bak.stdout)
+
+    # Happy path records table_count, invalid_indexes=0, force_rls_tables, trigger_count, alembic_versions
+    r_pass = mock.run_script(
+        RESTORE_SCRIPT,
+        [
+            "--backup-dir", _to_posix(bdir),
+            "--target-container", "eaop-c3-pg-dst",
+            "--target-db", "eaop_ai_restore_verify",
+            "--min-tables", "5",
+            "--min-force-rls", "3",
+        ],
+        extra_env={"MOCK_DB_ASSERT_ROW": "12|0|8|3"},
+    )
+    assert r_pass.returncode == 0, r_pass.stderr
+    report = json.loads((bdir / "restore_verify_report.json").read_text(encoding="utf-8"))
+    assert report["db_assertions_passed"] is True
+    assert report["db_assertions"]["table_count"] == 12
+    assert report["db_assertions"]["invalid_indexes"] == 0
+    assert report["db_assertions"]["force_rls_tables"] == 8
+    assert report["db_assertions"]["trigger_count"] == 3
+    assert "alembic_version=0001_init_mock" in report["db_assertions"]["alembic_versions"]
+
+    # Invalid index > 0 MUST fail with exit 26
+    r_bad_idx = mock.run_script(
+        RESTORE_SCRIPT,
+        ["--backup-dir", _to_posix(bdir), "--target-container", "eaop-c3-pg-dst", "--target-db", "eaop_ai_restore_verify"],
+        extra_env={"MOCK_DB_ASSERT_ROW": "12|1|8|3"},
+    )
+    assert r_bad_idx.returncode == 26
+    assert "invalid index" in r_bad_idx.stderr
+
+
+# ---------------------------------------------------------------------------
+# 22. QSR-W5 C3-04 (COR-06): Production encryption fail-closed, gpg support & failed-dir cleanup
+# ---------------------------------------------------------------------------
+def test_22_c304_encryption_fail_closed_gpg_and_failed_dir_reclaim(tmp_path: Path) -> None:
+    mock = MockEnv(tmp_path)
+    out_dir = tmp_path / "bak"
+    out_dir.mkdir()
+
+    # Production mode without recipient fails closed (exit 16)
+    r_no_rec = mock.run_script(
+        BACKUP_SCRIPT,
+        ["--mode", "production", "--confirm-production-read", "--instance", "eaop-iam-postgres", "--database", "eaop_iam", "--output-dir", _to_posix(out_dir)],
+    )
+    assert r_no_rec.returncode == 16
+
+    # Production mode with --encrypt none without --allow-unencrypted fails closed (exit 16)
+    r_no_enc = mock.run_script(
+        BACKUP_SCRIPT,
+        ["--mode", "production", "--confirm-production-read", "--instance", "eaop-iam-postgres", "--database", "eaop_iam", "--encrypt", "none", "--output-dir", _to_posix(out_dir)],
+    )
+    assert r_no_enc.returncode == 16
+
+    # GPG encryption works and removes plaintext
+    r_gpg = mock.run_script(
+        BACKUP_SCRIPT,
+        [
+            "--mode", "isolated",
+            "--instance", "eaop-w5-pg-src",
+            "--database", "eaop_ai",
+            "--encrypt", "gpg",
+            "--encrypt-recipient", "backup@eaop.internal",
+            "--output-dir", _to_posix(out_dir),
+        ],
+    )
+    assert r_gpg.returncode == 0, r_gpg.stderr
+    gdir = _extract_backup_dir(r_gpg.stdout)
+    assert (gdir / "eaop-w5-pg-src__eaop_ai.dump.gpg").is_file()
+    assert not (gdir / "eaop-w5-pg-src__eaop_ai.dump").exists()
+
+    # Failed backup auto-reclaims partial run directory
+    fail_out = tmp_path / "fail_bak"
+    fail_out.mkdir()
+    r_fail = mock.run_script(
+        BACKUP_SCRIPT,
+        ["--mode", "isolated", "--instance", "eaop-w5-pg-src", "--database", "eaop_ai", "--output-dir", _to_posix(fail_out)],
+        extra_env={"MOCK_PG_DUMP_RC": "1"},
+    )
+    assert r_fail.returncode == 14
+    assert list(fail_out.iterdir()) == []
