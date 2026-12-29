@@ -10,6 +10,8 @@ export const AGENT_API_BASE = import.meta.env.VITE_AGENT_API_BASE || '/agent-api
 export const ORCH_API_BASE = import.meta.env.VITE_ORCH_API_BASE || '/orch-api'
 export const RAG_API_BASE = import.meta.env.VITE_RAG_API_BASE || '/rag-api'
 export const OBS_API_BASE = import.meta.env.VITE_OBS_API_BASE || '/obs-api'
+export const WF_API_BASE = import.meta.env.VITE_WF_API_BASE || '/wf-api'
+export const DATA_API_BASE = import.meta.env.VITE_DATA_API_BASE || '/data-api'
 
 function createTraceId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -93,6 +95,24 @@ export const ragClient = axios.create({
 
 export const obsClient = axios.create({
   baseURL: OBS_API_BASE,
+  timeout: 60000,
+  headers: {
+    'Content-Type': 'application/json',
+    'X-EAOP-App-Id': 'eaop_console',
+  },
+})
+
+export const wfClient = axios.create({
+  baseURL: WF_API_BASE,
+  timeout: 60000,
+  headers: {
+    'Content-Type': 'application/json',
+    'X-EAOP-App-Id': 'eaop_console',
+  },
+})
+
+export const dataClient = axios.create({
+  baseURL: DATA_API_BASE,
   timeout: 60000,
   headers: {
     'Content-Type': 'application/json',
@@ -197,6 +217,8 @@ attachGatewayInterceptors(agentEngineClient)
 attachGatewayInterceptors(orchClient)
 attachGatewayInterceptors(ragClient)
 attachGatewayInterceptors(obsClient)
+attachGatewayInterceptors(wfClient)
+attachGatewayInterceptors(dataClient)
 
 export interface ParsedApiError {
   status: number | null
