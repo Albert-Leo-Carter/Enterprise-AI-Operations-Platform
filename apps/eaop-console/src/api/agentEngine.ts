@@ -103,6 +103,7 @@ export async function upsertAgentToolApi(payload: {
 export async function listAgentRunsApi(params?: {
   agent_id?: string
   status?: string
+  run_id?: string
   page?: number
   page_size?: number
 }): Promise<AgentRunsPage> {

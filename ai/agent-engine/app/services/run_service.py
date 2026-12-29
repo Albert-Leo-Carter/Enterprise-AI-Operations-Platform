@@ -323,12 +323,8 @@ async def execute_run(
                 currency=str(out_state.get("currency", run.currency or "USD")).upper(),
                 lease_expires_at=None,
                 output_payload=out_payload,
-                error_code=out_state.get("error_code") if out_state.get("error_code") is not None else run.error_code,
-                error_message=(
-                    str(out_state.get("error_message"))[:500]
-                    if out_state.get("error_message") is not None
-                    else run.error_message
-                ),
+                error_code=run.error_code,
+                error_message=run.error_message,
                 completed_at=completed_ts,
                 updated_at=now_ts,
             )
@@ -418,6 +414,20 @@ async def cancel_run(
     await coord.signal_cancel(run.id)
     transition_run_status(run, AgentRunStatus.CANCELLED, error_code=AgentErrorCode.RUN_CANCELLED, error_message="Cancelled by user")
     run.lease_expires_at = None
+    # AI03: Atomically close all PENDING approvals for this run in the same DB transaction
+    await session.execute(
+        update(AgentApproval)
+        .where(
+            AgentApproval.tenant_id == identity.tenant_id,
+            AgentApproval.run_id == run.id,
+            AgentApproval.status == "PENDING",
+        )
+        .values(
+            status="CANCELLED",
+            review_comment="Auto-cancelled because associated agent run was cancelled",
+            reviewed_at=datetime.now(timezone.utc),
+        )
+    )
     await session.commit()
     await session.refresh(run)
 
@@ -836,7 +846,7 @@ async def get_agent_observability_summary(session: AsyncSession, *, tenant_id: U
         else:
             curr = (r.currency or "USD").upper()
             costs_by_currency[curr] += Decimal(str(r.total_cost or "0"))
-        if r.error_code:
+        if r.status in (AgentRunStatus.FAILED, AgentRunStatus.TIMEOUT) and r.error_code:
             failure_reasons[r.error_code] += 1
 
     return {

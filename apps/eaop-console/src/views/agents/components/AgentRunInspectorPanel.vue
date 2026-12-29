@@ -6,6 +6,16 @@
         <span class="toolbar-desc">点击任意运行记录即可下钻查看 LangGraph 实时节点拓扑、工具审计、PG16 检查点及 Append-Only 日志</span>
       </div>
       <div class="toolbar-actions">
+        <el-input
+          v-model="runIdSearch"
+          size="small"
+          clearable
+          placeholder="按 Run ID 检索..."
+          style="width: 210px"
+          @keyup.enter="handleSearchRunId"
+          @clear="handleSearchRunId"
+        />
+        <el-button size="small" type="primary" plain @click="handleSearchRunId">检索</el-button>
         <el-button v-if="canManage" size="small" type="warning" plain :loading="recovering" @click="handleRecoverStale">
           恢复过期 Worker 任务
         </el-button>
@@ -53,6 +63,20 @@
         </template>
       </el-table-column>
     </el-table>
+
+    <div class="pagination-row">
+      <el-pagination
+        background
+        layout="total, sizes, prev, pager, next"
+        size="small"
+        :total="runsPage.total"
+        :current-page="runsPage.page"
+        :page-size="runsPage.page_size"
+        :page-sizes="[10, 20, 50, 100]"
+        @current-change="handlePageChange"
+        @size-change="handlePageSizeChange"
+      />
+    </div>
 
     <!-- Selected Run Drilldown -->
     <div v-if="activeRun" class="drill-box">
@@ -108,15 +132,16 @@
             <el-table-column v-if="canRun" label="操作" width="120">
               <template #default="{ row }">
                 <el-button
-                  v-if="['FAILED', 'WAITING', 'TIMEOUT'].includes(activeRun.status)"
+                  v-if="['FAILED', 'TIMEOUT'].includes(activeRun.status)"
                   size="small"
                   link
                   type="warning"
+                  :disabled="detailLoading || resuming"
                   @click="handleResumeFromCheckpoint(row.checkpoint_id)"
                 >
                   从此断点续跑
                 </el-button>
-                <span v-else class="sub">—</span>
+                <span v-else class="sub">{{ activeRun.status === 'WAITING' ? '审批驱动' : '—' }}</span>
               </template>
             </el-table-column>
           </el-table>
@@ -186,6 +211,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   refresh: []
+  queryChange: [query: { page: number; page_size: number; run_id: string }]
 }>()
 
 const subTab = ref('graph')
@@ -196,20 +222,64 @@ const toolCalls = ref<AgentToolCallRecord[]>([])
 const checkpoints = ref<AgentCheckpointRecord[]>([])
 const events = ref<AgentRunEventRecord[]>([])
 const recovering = ref(false)
+const detailLoading = ref(false)
+const resuming = ref(false)
+const runIdSearch = ref('')
+let selectRequestSeq = 0
+
+function handleSearchRunId(): void {
+  emit('queryChange', {
+    page: 1,
+    page_size: props.runsPage.page_size,
+    run_id: runIdSearch.value.trim(),
+  })
+}
+
+function handlePageChange(page: number): void {
+  emit('queryChange', {
+    page,
+    page_size: props.runsPage.page_size,
+    run_id: runIdSearch.value.trim(),
+  })
+}
+
+function handlePageSizeChange(pageSize: number): void {
+  emit('queryChange', {
+    page: 1,
+    page_size: pageSize,
+    run_id: runIdSearch.value.trim(),
+  })
+}
 
 async function selectRun(run: AgentRunRecord): Promise<void> {
+  const seq = ++selectRequestSeq
+  const targetRunId = run.id
   activeRun.value = run
+  detailLoading.value = true
+  // AI11: Clear stale detail state immediately before fetching new run
   selectedNode.value = null
+  runGraph.value = null
+  toolCalls.value = []
+  checkpoints.value = []
+  events.value = []
+
   const [g, tc, ck, ev] = await Promise.allSettled([
-    getRunGraphApi(run.id),
-    getRunToolCallsApi(run.id),
-    getRunCheckpointsApi(run.id),
-    getRunEventsApi(run.id),
+    getRunGraphApi(targetRunId),
+    getRunToolCallsApi(targetRunId),
+    getRunCheckpointsApi(targetRunId),
+    getRunEventsApi(targetRunId),
   ])
+
+  // AI11: Discard out-of-order / stale responses if user already switched runs
+  if (seq !== selectRequestSeq || activeRun.value?.id !== targetRunId) {
+    return
+  }
+
   runGraph.value = g.status === 'fulfilled' ? g.value : null
   toolCalls.value = tc.status === 'fulfilled' ? tc.value : []
   checkpoints.value = ck.status === 'fulfilled' ? ck.value : []
   events.value = ev.status === 'fulfilled' ? ev.value : []
+  detailLoading.value = false
 }
 
 watch(
@@ -230,7 +300,8 @@ watch(
 )
 
 async function handleResumeFromCheckpoint(checkpointId: string): Promise<void> {
-  if (!activeRun.value) return
+  if (!activeRun.value || detailLoading.value || resuming.value) return
+  resuming.value = true
   try {
     const res = await resumeAgentRunApi(activeRun.value.id, checkpointId)
     ElMessage.success(`已从检查点 ${checkpointId.slice(0, 10)} 恢复运行：${res.status}`)
@@ -238,6 +309,8 @@ async function handleResumeFromCheckpoint(checkpointId: string): Promise<void> {
     await selectRun(res)
   } catch (err) {
     ElMessage.error(extractErrorMessage(err, '从检查点恢复失败'))
+  } finally {
+    resuming.value = false
   }
 }
 
@@ -285,7 +358,13 @@ async function handleRecoverStale(): Promise<void> {
 }
 .toolbar-actions {
   display: flex;
+  align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
+}
+.pagination-row {
+  display: flex;
+  justify-content: flex-end;
 }
 .drill-box {
   padding: 14px;

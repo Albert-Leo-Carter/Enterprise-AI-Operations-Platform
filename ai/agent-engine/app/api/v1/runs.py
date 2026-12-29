@@ -5,7 +5,7 @@ from __future__ import annotations
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Request
-from sqlalchemy import desc, func, select
+from sqlalchemy import String, cast, desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_db_session
@@ -63,6 +63,7 @@ async def list_runs(
     request: Request,
     agent_id: UUID | None = None,
     status: str | None = None,
+    run_id: str | None = Query(default=None, max_length=64),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     identity: AgentIdentity = Depends(require_agent_permission("ai:agent:read")),
@@ -77,6 +78,21 @@ async def list_runs(
     if status:
         stmt = stmt.where(AgentRun.status == status.upper())
         count_stmt = count_stmt.where(AgentRun.status == status.upper())
+    if run_id and run_id.strip():
+        q = run_id.strip()
+        try:
+            exact_uuid = UUID(q)
+            stmt = stmt.where(AgentRun.id == exact_uuid)
+            count_stmt = count_stmt.where(AgentRun.id == exact_uuid)
+        except ValueError:
+            pattern = f"%{q}%"
+            pattern_nodash = f"%{q.replace('-', '')}%"
+            id_cond = or_(
+                cast(AgentRun.id, String).ilike(pattern),
+                cast(AgentRun.id, String).ilike(pattern_nodash),
+            )
+            stmt = stmt.where(id_cond)
+            count_stmt = count_stmt.where(id_cond)
     total = int(await session.scalar(count_stmt) or 0)
     rows = (
         await session.scalars(stmt.order_by(desc(AgentRun.created_at)).offset((page - 1) * page_size).limit(page_size))

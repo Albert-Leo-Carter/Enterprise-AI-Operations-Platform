@@ -253,15 +253,21 @@ class LangGraphAgentRunner:
             )
             return {"current_node": "prepare_context", "status": AgentRunStatus.RUNNING}
 
-        async with self.session_factory() as session:
-            short_ctx = await load_short_term_session_context(
-                session,
-                tenant_id=self.identity.tenant_id,
-                agent_id=self.agent.id,
-                session_id=self.run.session_id,
-            )
-
         cfg = self.agent.configuration or {}
+        memory_enabled = bool(cfg.get("memory_enabled", True))
+        if memory_enabled and self.run.session_id:
+            async with self.session_factory() as session:
+                short_ctx = await load_short_term_session_context(
+                    session,
+                    tenant_id=self.identity.tenant_id,
+                    user_id=self.run.user_id,
+                    agent_id=self.agent.id,
+                    session_id=self.run.session_id,
+                    memory_enabled=memory_enabled,
+                )
+        else:
+            short_ctx = ""
+
         messages = list(state.get("messages") or [])
         if not any(m.get("role") == "system" for m in messages):
             sys_prompt = self.agent.system_prompt or f"You are EAOP enterprise agent '{self.agent.agent_name}'."
@@ -814,7 +820,7 @@ class LangGraphAgentRunner:
                 await save_short_term_session_summary(
                     session,
                     tenant_id=self.identity.tenant_id,
-                    user_id=self.identity.user_id,
+                    user_id=self.run.user_id,
                     agent_id=self.agent.id,
                     session_id=self.run.session_id,
                     summary_text=f"Q: {str((self.run.input_payload or {}).get('prompt') or '')[:180]} | A: {answer[:240]}",
