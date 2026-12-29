@@ -145,6 +145,8 @@ def _read_reconcilex_tenants_and_identities(
         if str(tstatus).upper() in ("ARCHIVED", "DELETED"):
             raise PermissionError(f"Refusing to sync archived/deleted ReconcileX tenant '{tcode}' (status={tstatus})")
 
+        is_pg_src = rx_engine.dialect.name == "postgresql"
+        tid_param: Any = tid if is_pg_src else str(tid)
         # Independent transaction per tenant so transaction-local `set_config(..., true)` is strictly scoped
         with rx_engine.begin() as rx_tx:
             apply_source_sync_rls_context(rx_tx, tid)
@@ -154,7 +156,7 @@ def _read_reconcilex_tenants_and_identities(
                         "SELECT id, tenant_id, email, full_name, password_hash, is_active "
                         "FROM users WHERE tenant_id = :tid ORDER BY created_at ASC"
                     ),
-                    {"tid": str(tid)},
+                    {"tid": tid_param},
                 ).fetchall()
             )
             tenant_roles = list(
@@ -164,7 +166,7 @@ def _read_reconcilex_tenants_and_identities(
                         "FROM user_roles ur JOIN roles r ON r.id = ur.role_id "
                         "WHERE ur.tenant_id = :tid"
                     ),
-                    {"tid": str(tid)},
+                    {"tid": tid_param},
                 ).fetchall()
             )
 
@@ -693,24 +695,27 @@ async def _sync_from_reconcilex_with_engine(
     backfilled_tenants = 0
     backfilled_users = 0
     if backfill_reconcilex_mapping and not dry_run:
+        is_pg_src = rx_engine.dialect.name == "postgresql"
         for t in report_tenants:
             tid = UUID(t["tenant_id"])
+            tid_param: Any = tid if is_pg_src else str(tid)
             with rx_engine.begin() as rx_tx:
                 res = rx_tx.execute(
                     text("UPDATE tenants SET iam_tenant_id = :tid WHERE id = :tid AND iam_tenant_id IS NULL"),
-                    {"tid": str(tid)},
+                    {"tid": tid_param},
                 )
                 backfilled_tenants += res.rowcount or 0
                 apply_source_sync_rls_context(rx_tx, tid)
                 for pair_tid, uid in synced_user_pairs:
                     if pair_tid != tid:
                         continue
+                    uid_param: Any = uid if is_pg_src else str(uid)
                     res_u = rx_tx.execute(
                         text(
                             "UPDATE users SET iam_user_id = :uid "
                             "WHERE tenant_id = :tid AND id = :uid AND iam_user_id IS NULL"
                         ),
-                        {"tid": str(tid), "uid": str(uid)},
+                        {"tid": tid_param, "uid": uid_param},
                     )
                     backfilled_users += res_u.rowcount or 0
 

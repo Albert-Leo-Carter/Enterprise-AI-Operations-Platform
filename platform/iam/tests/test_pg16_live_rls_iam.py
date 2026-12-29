@@ -339,6 +339,7 @@ def test_pg16_live_cross_tenant_refresh_and_concurrent_rotation():
                         admin_password="HqPassword123!",
                     ),
                 )
+            async with sf() as s:
                 await create_tenant(
                     s,
                     payload=CreateTenantRequest(
@@ -624,17 +625,19 @@ def test_redis7_iam_shared_revocation_state(monkeypatch):
             fail_closed_on_redis_error=True,
         )
         revoked_claims = IAMTokenClaims(
-            sub=test_uid,
-            tid=test_tid,
-            tcode="sub_a",
-            ttype="SUBSIDIARY",
-            sid=test_sid,
+            issuer="https://iam.eaop.internal",
+            user_id=test_uid,
+            tenant_id=test_tid,
+            tenant_code="sub_a",
+            tenant_type="SUBSIDIARY",
+            session_id=test_sid,
             jti=test_jti,
-            ver=6,
+            token_version=6,
             roles=("AUDITOR",),
             pver="12345678",
-            exp=exp_epoch,
+            audiences=("eaop_iam", "reconcilex"),
             iat=exp_epoch - 300,
+            exp=exp_epoch,
         )
         with pytest.raises(IAMVerificationError) as sdk_exc:
             verifier._check_redis_revocation(revoked_claims)
