@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from uuid import UUID
 
-from sqlalchemy import delete, or_, select
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import ConflictError, ForbiddenError, NotFoundError, SodViolationError, ValidationError
@@ -29,6 +29,24 @@ from app.schemas.iam import (
 )
 
 
+_FORBIDDEN_PCR_ADMIN_ROLES = frozenset(
+    {"PLATFORM_SUPER_ADMIN", "GROUP_ADMIN", "TENANT_ADMIN"}
+)
+_FORBIDDEN_PCR_CONTROL_PLANE_PERMS = frozenset(
+    {
+        "iam:platform:manage_tenants",
+        "iam:platform:manage_apps",
+        "iam:tenant:manage",
+        "iam:role:manage",
+        "iam:sod:manage",
+        "iam:user:manage",
+        "iam:user:reset_password",
+        "iam:user:revoke_session",
+        "iam:personnel_change:approve",
+    }
+)
+
+
 async def _load_roles_and_perms_in_tenant(
     session: AsyncSession, *, tenant_id: UUID, role_codes: list[str]
 ) -> tuple[list[IAMRole], set[str]]:
@@ -36,6 +54,13 @@ async def _load_roles_and_perms_in_tenant(
     cleaned = sorted(set(c.strip().upper() for c in role_codes if c.strip()))
     if not cleaned:
         raise ValidationError("At least one target role code is required")
+
+    # IAM-02: Strictly forbid granting administrative roles via personnel change requests
+    forbidden_admin = sorted(set(cleaned) & _FORBIDDEN_PCR_ADMIN_ROLES)
+    if forbidden_admin:
+        raise ForbiddenError(
+            f"Administrative role(s) cannot be granted via personnel change workflow: {', '.join(forbidden_admin)}"
+        )
 
     roles = (
         await session.execute(
@@ -67,6 +92,14 @@ async def _load_roles_and_perms_in_tenant(
         )
     ).scalars().all()
     perm_set = set(perm_rows)
+
+    # IAM-02: Also block custom roles smuggling IAM control-plane administrative permissions via HR workflow
+    forbidden_perms = sorted(perm_set & _FORBIDDEN_PCR_CONTROL_PLANE_PERMS)
+    if forbidden_perms:
+        raise ForbiddenError(
+            f"Personnel change workflow cannot grant IAM administrative permissions: {', '.join(forbidden_perms)}"
+        )
+
     await enforce_static_sod(
         session,
         tenant_id=tenant_id,
@@ -344,26 +377,53 @@ async def review_personnel_change_request(
     if ctx.tenant_type != "GROUP_HQ":
         raise ForbiddenError("Only supervising GROUP_HQ can approve or reject personnel change requests")
 
-    req = await session.scalar(
-        select(IAMPersonnelChangeRequest).where(
+    # IAM-04: Acquire PG row lock (FOR UPDATE) + atomic conditional UPDATE on status='PENDING'
+    # to eliminate concurrent double-approval race conditions.
+    is_pg = (session.get_bind().dialect.name == "postgresql") if session.get_bind() is not None else False
+    req_stmt = (
+        select(IAMPersonnelChangeRequest)
+        .where(
             IAMPersonnelChangeRequest.id == request_id,
             IAMPersonnelChangeRequest.hq_tenant_id == ctx.tenant_id,
         )
+        .execution_options(populate_existing=True)
     )
+    if is_pg:
+        req_stmt = req_stmt.with_for_update()
+    req = await session.scalar(req_stmt)
     if not req:
         raise NotFoundError("Personnel change request not found in current GROUP_HQ scope")
     if req.status != "PENDING":
         raise ConflictError(f"Request is already finalized with status '{req.status}'")
     if req.requested_by == ctx.user_id:
         raise SodViolationError("Proposer cannot approve or reject their own personnel change request")
+    if req.target_user_id == ctx.user_id:
+        raise SodViolationError("Subject cannot approve or reject a personnel change request targeting themselves")
 
     now = datetime.now(timezone.utc)
     if payload.decision == "REJECT":
+        comment_clean = (payload.comment or "").strip() or None
+        upd_rej = await session.execute(
+            update(IAMPersonnelChangeRequest)
+            .where(
+                IAMPersonnelChangeRequest.id == req.id,
+                IAMPersonnelChangeRequest.hq_tenant_id == ctx.tenant_id,
+                IAMPersonnelChangeRequest.status == "PENDING",
+            )
+            .values(
+                status="REJECTED",
+                reviewed_by=ctx.user_id,
+                review_comment=comment_clean,
+                reviewed_at=now,
+            )
+        )
+        if (upd_rej.rowcount or 0) != 1:
+            await session.rollback()
+            raise ConflictError("Request was already finalized by a concurrent review")
         req.status = "REJECTED"
         req.reviewed_by = ctx.user_id
-        req.review_comment = (payload.comment or "").strip() or None
+        req.review_comment = comment_clean
         req.reviewed_at = now
-        await session.flush()
         await record_audit_log(
             session,
             tenant_id=ctx.tenant_id,
@@ -390,9 +450,23 @@ async def review_personnel_change_request(
         )
     )
     final_org_id = payload.override_target_org_unit_id or req.target_org_unit_id
-    target_roles, _ = await _load_roles_and_perms_in_tenant(
+    target_roles, target_perm_set = await _load_roles_and_perms_in_tenant(
         session, tenant_id=req.target_tenant_id, role_codes=final_role_codes
     )
+
+    # IAM-02: Approver privilege ceiling on role override — non-admin HR approver cannot use
+    # `override_target_role_codes` to inject permissions exceeding their own authority in GROUP_HQ
+    if (
+        payload.override_target_role_codes is not None
+        and req.target_tenant_id == ctx.tenant_id
+        and not ctx.is_platform_admin
+        and "GROUP_ADMIN" not in ctx.roles
+    ):
+        excess_override = sorted(target_perm_set - ctx.permissions)
+        if excess_override:
+            raise ForbiddenError(
+                f"Approver lacks authority to override target roles with permissions: {', '.join(excess_override)}"
+            )
 
     # 1. Strip source tenant membership, roles, orgs & revoke active source sessions when required
     revoked_source_sessions = 0
@@ -567,16 +641,10 @@ async def review_personnel_change_request(
         },
     )
 
-    # 3. Finalize request row under HQ RLS
+    # 3. Finalize request row atomically under HQ RLS (`WHERE status = 'PENDING'` guards against race)
     await apply_async_rls_context(session, ctx.tenant_id, allow_switch=True)
-    req.status = "APPROVED"
-    req.target_role_codes = final_role_codes
-    req.target_org_unit_id = assigned_org_id
-    req.reviewed_by = ctx.user_id
-    req.review_comment = (payload.comment or "").strip() or None
-    req.reviewed_at = now
-    req.executed_at = now
-    req.execution_summary = {
+    comment_clean = (payload.comment or "").strip() or None
+    exec_summary = {
         "revoked_source_membership": req.revoke_source_membership,
         "revoked_source_roles": revoked_source_roles,
         "revoked_source_sessions": revoked_source_sessions,
@@ -584,6 +652,36 @@ async def review_personnel_change_request(
         "assigned_target_org_id": str(assigned_org_id) if assigned_org_id else None,
         "new_token_version": new_token_version,
     }
+    upd_app = await session.execute(
+        update(IAMPersonnelChangeRequest)
+        .where(
+            IAMPersonnelChangeRequest.id == req.id,
+            IAMPersonnelChangeRequest.hq_tenant_id == ctx.tenant_id,
+            IAMPersonnelChangeRequest.status == "PENDING",
+        )
+        .values(
+            status="APPROVED",
+            target_role_codes=final_role_codes,
+            target_org_unit_id=assigned_org_id,
+            reviewed_by=ctx.user_id,
+            review_comment=comment_clean,
+            reviewed_at=now,
+            executed_at=now,
+            execution_summary=exec_summary,
+        )
+    )
+    if (upd_app.rowcount or 0) != 1:
+        await session.rollback()
+        raise ConflictError("Personnel change request was already finalized by a concurrent review")
+
+    req.status = "APPROVED"
+    req.target_role_codes = final_role_codes
+    req.target_org_unit_id = assigned_org_id
+    req.reviewed_by = ctx.user_id
+    req.review_comment = comment_clean
+    req.reviewed_at = now
+    req.executed_at = now
+    req.execution_summary = exec_summary
     await record_audit_log(
         session,
         tenant_id=ctx.tenant_id,

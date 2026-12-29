@@ -13,7 +13,7 @@ from uuid import UUID
 import redis as redis_lib
 
 from app.core.config import get_settings
-from app.core.exceptions import RateLimitError
+from app.core.exceptions import RateLimitError, ServiceUnavailableError
 
 _PREFIX_JTI = "eaop:iam:revoked:jti:"
 _PREFIX_SID = "eaop:iam:revoked:sid:"
@@ -67,6 +67,34 @@ def _reset_redis_circuit() -> None:
         _redis_retry_after = time.monotonic() + 60.0
 
 
+def reset_redis_client_for_tests() -> None:
+    """Reset cached Redis connection & circuit timer cleanly for tests."""
+    global _redis_client, _redis_retry_after
+    with _redis_lock:
+        if _redis_client is not None:
+            try:
+                _redis_client.close()
+            except Exception:
+                pass
+        _redis_client = None
+        _redis_retry_after = 0.0
+
+
+def _should_fail_closed_on_redis() -> bool:
+    settings = get_settings()
+    url = (settings.REDIS_URL or "").strip()
+    if not url.startswith(("redis://", "rediss://")):
+        return False
+    if settings.REDIS_FAIL_CLOSED is not None:
+        return bool(settings.REDIS_FAIL_CLOSED)
+    return settings.APP_ENV.lower() not in ("development", "testing")
+
+
+def _raise_if_fail_closed(reason: str) -> None:
+    if _should_fail_closed_on_redis():
+        raise ServiceUnavailableError(reason, code="REVOCATION_STORE_UNAVAILABLE_503")
+
+
 def check_redis_health() -> bool:
     url = get_settings().REDIS_URL
     if not url or not url.startswith(("redis://", "rediss://")):
@@ -107,12 +135,15 @@ def is_jti_revoked(jti: str | None) -> bool:
     if not jti:
         return False
     r = _get_redis_client()
-    if r is not None:
+    if r is None:
+        _raise_if_fail_closed("Token revocation store unavailable (fail-closed)")
+    else:
         try:
             if r.exists(f"{_PREFIX_JTI}{jti}"):
                 return True
         except Exception:
             _reset_redis_circuit()
+            _raise_if_fail_closed("Token revocation store check failed (fail-closed)")
     now_ts = int(time.time())
     with _mem_lock:
         _prune_map(_mem_revoked_jtis, now_ts)
@@ -139,12 +170,15 @@ def is_session_revoked(sid: str | UUID | None) -> bool:
         return False
     sid_str = str(sid)
     r = _get_redis_client()
-    if r is not None:
+    if r is None:
+        _raise_if_fail_closed("Session revocation store unavailable (fail-closed)")
+    else:
         try:
             if r.exists(f"{_PREFIX_SID}{sid_str}"):
                 return True
         except Exception:
             _reset_redis_circuit()
+            _raise_if_fail_closed("Session revocation store check failed (fail-closed)")
     now_ts = int(time.time())
     with _mem_lock:
         _prune_map(_mem_revoked_sids, now_ts)
@@ -166,13 +200,16 @@ def publish_user_token_version(user_id: str | UUID, token_version: int) -> None:
 def get_cached_user_token_version(user_id: str | UUID) -> int | None:
     uid = str(user_id)
     r = _get_redis_client()
-    if r is not None:
+    if r is None:
+        _raise_if_fail_closed("Token version store unavailable (fail-closed)")
+    else:
         try:
             raw = r.get(f"{_PREFIX_UVER}{uid}")
             if raw is not None:
                 return int(raw)
         except Exception:
             _reset_redis_circuit()
+            _raise_if_fail_closed("Token version store check failed (fail-closed)")
     with _mem_lock:
         return _mem_user_versions.get(uid)
 

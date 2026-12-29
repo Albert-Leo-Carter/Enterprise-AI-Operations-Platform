@@ -38,6 +38,9 @@ class Settings(BaseSettings):
 
     # Redis 7 (Revocation, Token Version, AuthZ Snapshot Cache, Login Rate Limiting)
     REDIS_URL: str = "redis://localhost:6380/0"
+    # Fail closed (HTTP 503) on Redis outage during token revocation checks.
+    # None -> automatically True outside development/testing when REDIS_URL is configured.
+    REDIS_FAIL_CLOSED: bool | None = None
 
     # Default security policy parameters
     LOGIN_MAX_ATTEMPTS: int = 5
