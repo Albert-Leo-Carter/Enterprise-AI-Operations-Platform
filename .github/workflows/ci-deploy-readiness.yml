@@ -98,10 +98,10 @@ jobs:
           sleep 2
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18092/healthz)" = "200"
           for blocked in \
-            /metrics /internal/probe \
-            /iam-api/metrics /iam-api/internal/probe /iam-api/api/v1/internal/authz \
-            /ai-api/metrics /ai-api/internal/probe /ai-api/api/v1/internal/check \
-            /agent-api/metrics /agent-api/internal/probe /agent-api/api/v1/internal/check; do
+            /metrics /internal /internal/probe \
+            /iam-api/metrics /iam-api/internal /iam-api/internal/probe /iam-api/api/v1/internal /iam-api/api/v1/internal/authz \
+            /ai-api/metrics /ai-api/internal /ai-api/internal/probe /ai-api/api/v1/internal /ai-api/api/v1/internal/check \
+            /agent-api/metrics /agent-api/internal /agent-api/internal/probe /agent-api/api/v1/internal /agent-api/api/v1/internal/check; do
             code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18092${blocked})"
             echo "BLOCKED_CHECK ${blocked} -> ${code}"
             test "${code}" = "403"
