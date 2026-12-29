@@ -27,7 +27,7 @@ from app.core.security import (
 )
 from app.core.tenant import apply_for_update_if_supported, apply_sync_rls_context
 from app.db.session import SyncSessionLocal
-from app.engines.reverify.engine import verify_exception_resolution
+from app.engines.reverify.engine import EXECUTION_REQUIRED_ACTIONS, verify_exception_resolution
 from app.models.batch_ops import (
     AiClusterRun,
     BatchApprovalRecord,
@@ -52,6 +52,10 @@ from app.schemas.exception import ApprovalDecisionRequest
 from app.services.carryover_service import (
     open_carryover_for_verified_exception_async,
     open_carryover_for_verified_exception_sync,
+)
+from app.services.exception_service import (
+    evaluate_execution_receipt_async,
+    evaluate_execution_receipt_sync,
 )
 
 MAX_BATCH_SIZE = 500
@@ -914,7 +918,7 @@ async def decide_batch_approval(
     await session.commit()
     await session.refresh(res)
 
-    if new_status == "APPROVED":
+    if new_status == "APPROVED" and res.action_type not in EXECUTION_REQUIRED_ACTIONS:
         settings = get_settings()
         if res.item_count <= SYNC_REVERIFY_THRESHOLD or settings.CELERY_TASK_ALWAYS_EAGER:
             await reverify_batch_resolution_async(
@@ -1052,6 +1056,19 @@ async def reverify_batch_resolution_async(
                     verified_cnt += 1
                     continue
 
+                exec_verified = False
+                recalc_diff: Decimal | None = None
+                exec_evidence: dict[str, Any] | None = None
+                if res.action_type in EXECUTION_REQUIRED_ACTIONS:
+                    exec_verified, recalc_diff, exec_evidence = await evaluate_execution_receipt_async(
+                        session,
+                        tenant_id=tenant_id,
+                        exc=exc,
+                        job=job,
+                        resolution_created_at=res.created_at,
+                        action_type=res.action_type,
+                    )
+
                 outcome = verify_exception_resolution(
                     exception_type=exc.exception_type,
                     diff_amount=Decimal(str(exc.diff_amount)),
@@ -1061,6 +1078,9 @@ async def reverify_batch_resolution_async(
                     required_approval_levels=res.required_approval_levels,
                     proposer_id=res.proposer_id,
                     approved_approver_ids=approver_ids,
+                    execution_receipt_verified=exec_verified,
+                    recalculated_diff_amount=recalc_diff,
+                    execution_evidence=exec_evidence,
                 )
                 run = ReverificationRun(
                     tenant_id=tenant_id,
@@ -1245,6 +1265,18 @@ def reverify_batch_resolution_sync(
                 it.verify_status = "VERIFIED"
                 verified_cnt += 1
                 continue
+            exec_verified = False
+            recalc_diff: Decimal | None = None
+            exec_evidence: dict[str, Any] | None = None
+            if res.action_type in EXECUTION_REQUIRED_ACTIONS:
+                exec_verified, recalc_diff, exec_evidence = evaluate_execution_receipt_sync(
+                    session,
+                    tenant_id=tenant_id,
+                    exc=exc,
+                    job=job,
+                    resolution_created_at=res.created_at,
+                    action_type=res.action_type,
+                )
             outcome = verify_exception_resolution(
                 exception_type=exc.exception_type,
                 diff_amount=Decimal(str(exc.diff_amount)),
@@ -1254,6 +1286,9 @@ def reverify_batch_resolution_sync(
                 required_approval_levels=res.required_approval_levels,
                 proposer_id=res.proposer_id,
                 approved_approver_ids=approver_ids,
+                execution_receipt_verified=exec_verified,
+                recalculated_diff_amount=recalc_diff,
+                execution_evidence=exec_evidence,
             )
             session.add(
                 ReverificationRun(

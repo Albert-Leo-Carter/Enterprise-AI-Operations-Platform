@@ -25,7 +25,7 @@ from uuid import UUID
 
 import duckdb
 import pyarrow.parquet as pq
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -335,12 +335,7 @@ def archive_single_batch_sync(
                 )
                 raise ValueError(err_msg)
 
-            pruned = (
-                _safe_prune_hot_files(batch, storage_root=settings.storage_path)
-                if prune_hot_files
-                else False
-            )
-
+            # RX08: Commit verified ColdArchiveRecord & AuditLog BEFORE pruning any hot files
             if record is None:
                 record = ColdArchiveRecord(
                     tenant_id=tenant_id,
@@ -358,7 +353,7 @@ def archive_single_batch_sync(
                     business_date_end=batch.business_date_end,
                     status="VERIFIED",
                     verified_at=now_ts,
-                    hot_source_pruned=pruned,
+                    hot_source_pruned=False,
                     error_message=None,
                     triggered_by=triggered_by,
                 )
@@ -374,7 +369,7 @@ def archive_single_batch_sync(
                 record.archive_sha256 = dest_sha256
                 record.status = "VERIFIED"
                 record.verified_at = now_ts
-                record.hot_source_pruned = pruned
+                record.hot_source_pruned = False
                 record.error_message = None
                 record.triggered_by = triggered_by
 
@@ -390,17 +385,50 @@ def archive_single_batch_sync(
                     after_state={
                         "batch_id": str(batch.id),
                         "archive_backend": backend.backend_name,
+                        "archive_uri": archive_uri,
                         "source_file_bytes": source_bytes,
                         "archived_file_bytes": archived_bytes,
                         "row_count": verify_res["actual_total_rows"],
                         "total_amount": format_money(verify_res["actual_amount"]),
                         "archive_sha256": dest_sha256,
-                        "hot_source_pruned": pruned,
+                        "hot_source_pruned": False,
                     },
                     trace_id=trace_id[:64],
                 )
             )
             session.commit()
+
+            # Step 2 (retryable): Only prune hot working files AFTER DB commit succeeded
+            pruned = False
+            if prune_hot_files:
+                try:
+                    pruned = _safe_prune_hot_files(batch, storage_root=settings.storage_path)
+                    if pruned:
+                        apply_sync_rls_context(session, tenant_id)
+                        record.hot_source_pruned = True
+                        session.add(
+                            AuditLog(
+                                tenant_id=tenant_id,
+                                actor_type="USER" if triggered_by else "SYSTEM",
+                                actor_id=str(triggered_by) if triggered_by else "cold-archiver",
+                                action="COLD_ARCHIVE_HOT_PRUNED",
+                                resource_type="cold_archive_record",
+                                resource_id=record.id,
+                                after_state={
+                                    "batch_id": str(batch.id),
+                                    "hot_source_pruned": True,
+                                },
+                                trace_id=trace_id[:64],
+                            )
+                        )
+                        session.commit()
+                except Exception as prune_exc:
+                    session.rollback()
+                    logger.warning(
+                        "Hot file pruning after committed cold archive %s failed (retryable): %s",
+                        record.id,
+                        shared_redact_sensitive_text(str(prune_exc)),
+                    )
 
             try:
                 from app.core.metrics import record_cold_archive_saved
@@ -492,63 +520,116 @@ def run_tenant_cold_archive_sync(
     )
     cutoff_date = date.today() - timedelta(days=effective_retention)
 
-    stmt = select(ImportBatch).where(
-        ImportBatch.tenant_id == tenant_id,
-        ImportBatch.status == "COMPLETED",
-    )
-    if batch_id is not None:
-        stmt = stmt.where(ImportBatch.id == batch_id)
-    else:
-        stmt = stmt.where(ImportBatch.business_date_end <= cutoff_date)
-    stmt = stmt.order_by(ImportBatch.business_date_end.asc(), ImportBatch.created_at.asc()).limit(limit)
-
-    batches = list(session.scalars(stmt).all())
-    if batch_id is not None and not batches:
-        raise NotFoundError(f"Completed import batch {batch_id} not found")
-
     backend = LocalColdArchiveBackend(settings.cold_archive_path)
     details: list[dict[str, Any]] = []
     archived_cnt = 0
     skipped_cnt = 0
     failed_cnt = 0
+    scanned_cnt = 0
 
-    for batch in batches:
-        if dry_run:
-            ok, reason = _check_batch_closed_loop(session, tenant_id=tenant_id, batch=batch)
-            details.append(
-                {
-                    "batch_id": str(batch.id),
-                    "business_date_end": batch.business_date_end.isoformat(),
-                    "outcome": "ELIGIBLE" if ok else "SKIPPED",
-                    "reason": reason,
-                }
+    def _process_batches(chunk: list[ImportBatch]) -> None:
+        nonlocal archived_cnt, skipped_cnt, failed_cnt, scanned_cnt
+        for batch in chunk:
+            if batch_id is None and archived_cnt >= limit:
+                break
+            scanned_cnt += 1
+            if dry_run:
+                ok, reason = _check_batch_closed_loop(session, tenant_id=tenant_id, batch=batch)
+                details.append(
+                    {
+                        "batch_id": str(batch.id),
+                        "business_date_end": batch.business_date_end.isoformat(),
+                        "outcome": "ELIGIBLE" if ok else "SKIPPED",
+                        "reason": reason,
+                    }
+                )
+                if ok:
+                    archived_cnt += 1
+                else:
+                    skipped_cnt += 1
+                continue
+
+            item_res = archive_single_batch_sync(
+                session,
+                tenant_id=tenant_id,
+                batch=batch,
+                backend=backend,
+                prune_hot_files=effective_prune,
+                triggered_by=triggered_by,
+                trace_id=trace_id,
             )
-            if ok:
+            details.append(item_res)
+            if item_res["outcome"] == "ARCHIVED":
                 archived_cnt += 1
-            else:
+            elif item_res["outcome"] == "SKIPPED":
                 skipped_cnt += 1
-            continue
+            else:
+                failed_cnt += 1
 
-        item_res = archive_single_batch_sync(
-            session,
-            tenant_id=tenant_id,
-            batch=batch,
-            backend=backend,
-            prune_hot_files=effective_prune,
-            triggered_by=triggered_by,
-            trace_id=trace_id,
+    if batch_id is not None:
+        single_stmt = select(ImportBatch).where(
+            ImportBatch.tenant_id == tenant_id,
+            ImportBatch.status == "COMPLETED",
+            ImportBatch.id == batch_id,
         )
-        details.append(item_res)
-        if item_res["outcome"] == "ARCHIVED":
-            archived_cnt += 1
-        elif item_res["outcome"] == "SKIPPED":
-            skipped_cnt += 1
-        else:
-            failed_cnt += 1
+        batches = list(session.scalars(single_stmt).all())
+        if not batches:
+            raise NotFoundError(f"Completed import batch {batch_id} not found")
+        _process_batches(batches)
+    else:
+        # RX09: Exclude already-VERIFIED batches in SQL and advance keyset cursor so 51+ batches are never starved
+        already_verified_exists = (
+            select(ColdArchiveRecord.id)
+            .where(
+                ColdArchiveRecord.tenant_id == tenant_id,
+                ColdArchiveRecord.batch_id == ImportBatch.id,
+                ColdArchiveRecord.status == "VERIFIED",
+            )
+            .exists()
+        )
+        max_scan = max(limit * 4, 200)
+        cursor: tuple[date, datetime, UUID] | None = None
+        while archived_cnt < limit and scanned_cnt < max_scan:
+            page_size = min(limit, max_scan - scanned_cnt)
+            stmt = select(ImportBatch).where(
+                ImportBatch.tenant_id == tenant_id,
+                ImportBatch.status == "COMPLETED",
+                ImportBatch.business_date_end <= cutoff_date,
+                ~already_verified_exists,
+            )
+            if cursor is not None:
+                c_end, c_created, c_id = cursor
+                stmt = stmt.where(
+                    or_(
+                        ImportBatch.business_date_end > c_end,
+                        and_(
+                            ImportBatch.business_date_end == c_end,
+                            ImportBatch.created_at > c_created,
+                        ),
+                        and_(
+                            ImportBatch.business_date_end == c_end,
+                            ImportBatch.created_at == c_created,
+                            ImportBatch.id > c_id,
+                        ),
+                    )
+                )
+            stmt = stmt.order_by(
+                ImportBatch.business_date_end.asc(),
+                ImportBatch.created_at.asc(),
+                ImportBatch.id.asc(),
+            ).limit(page_size)
+            chunk = list(session.scalars(stmt).all())
+            if not chunk:
+                break
+            _process_batches(chunk)
+            last = chunk[-1]
+            cursor = (last.business_date_end, last.created_at, last.id)
+            if len(chunk) < page_size:
+                break
 
     return {
         "dry_run": dry_run,
-        "scanned": len(batches),
+        "scanned": scanned_cnt,
         "archived": archived_cnt,
         "skipped": skipped_cnt,
         "failed": failed_cnt,

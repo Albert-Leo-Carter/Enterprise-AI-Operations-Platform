@@ -68,6 +68,7 @@ const EXCEPTION_STATUS_MAP: Record<string, LabelMeta> = {
   AI_ANALYZED: { label: 'AI 已归因', tone: 'purple' },
   PROPOSED: { label: '已提处置', tone: 'blue' },
   PENDING_APPROVAL: { label: '审批中', tone: 'amber' },
+  PENDING_REVERIFY: { label: '已批待复核', tone: 'blue' },
   APPROVED: { label: '已批待复核', tone: 'blue' },
   CARRIED_OVER: { label: '已转跨期挂账', tone: 'blue' },
   CLOSED_VERIFIED: { label: '复核平账', tone: 'green' },
@@ -97,6 +98,9 @@ const RESOLUTION_STATUS_MAP: Record<string, LabelMeta> = {
   APPROVED: { label: '已批准待复核', tone: 'blue' },
   VERIFIED: { label: '已复核闭环', tone: 'green' },
   EXECUTED: { label: '已执行闭环', tone: 'green' },
+  PARTIALLY_APPLIED: { label: '部分调账待续', tone: 'amber' },
+  VERIFY_FAILED: { label: '复核未通过', tone: 'red' },
+  VOIDED: { label: '已作废', tone: 'gray' },
   REJECTED: { label: '已驳回', tone: 'red' },
 }
 
@@ -201,6 +205,7 @@ const AUDIT_ACTION_MAP: Record<string, LabelMeta> = {
   RESOLUTION_APPROVED_L1: { label: 'L1 初审通过', tone: 'green' },
   RESOLUTION_APPROVED_L2: { label: 'L2 终审通过', tone: 'green' },
   RESOLUTION_REJECTED: { label: '单笔处置驳回', tone: 'red' },
+  RESOLUTION_VOIDED: { label: '作废单笔处置单', tone: 'amber' },
   RESOLUTION_REVERIFIED: { label: '单笔复核闭环', tone: 'green' },
   BATCH_RESOLUTION_PROPOSED: { label: '提交批量处置单', tone: 'blue' },
   BATCH_RESOLUTION_APPROVED_L1: { label: '批量 L1 初审通过', tone: 'green' },
@@ -218,6 +223,7 @@ const AUDIT_ACTION_MAP: Record<string, LabelMeta> = {
   CONNECTOR_RUN_FAILED: { label: '连接器拉取异常', tone: 'red' },
   WEBHOOK_INGESTED: { label: '签名 Webhook 入库', tone: 'purple' },
   BATCH_COLD_ARCHIVED: { label: '批次 ZSTD 冷归档', tone: 'green' },
+  COLD_ARCHIVE_HOT_PRUNED: { label: '冷归档后清理热文件', tone: 'gray' },
   COLD_ARCHIVE_FAILED: { label: '冷归档执行失败', tone: 'red' },
   COLD_ARCHIVE_VERIFIED: { label: 'DuckDB 冷归档复核通过', tone: 'green' },
   COLD_ARCHIVE_VERIFY_FAILED: { label: '冷归档完整性告警', tone: 'red' },
