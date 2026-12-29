@@ -58,10 +58,9 @@ jobs:
               sleep 1
             done
           done
-          docker exec -e PGPASSWORD=ci_pg_src_pwd eaop-w5-ci-pg-src psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c "
-            CREATE ROLE eaop_ai_app LOGIN NOSUPERUSER NOBYPASSRLS;
-            CREATE DATABASE eaop_ai;
-          "
+          docker exec -e PGPASSWORD=ci_pg_src_pwd eaop-w5-ci-pg-src psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
+            -c "CREATE ROLE eaop_ai_app LOGIN NOSUPERUSER NOBYPASSRLS;" \
+            -c "CREATE DATABASE eaop_ai;"
           docker exec -e PGPASSWORD=ci_pg_src_pwd eaop-w5-ci-pg-src psql -U postgres -d eaop_ai -v ON_ERROR_STOP=1 -c "
             CREATE TABLE public.alembic_version (version_num varchar(32) PRIMARY KEY);
             INSERT INTO public.alembic_version VALUES ('0001_init_ci');
