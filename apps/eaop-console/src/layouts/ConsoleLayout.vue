@@ -631,9 +631,9 @@ onBeforeUnmount(() => {
 
 .tenant-static-name {
   display: block;
-  flex: 0 1 auto;
+  flex: 1 1 auto;
   min-width: 0;
-  max-width: 240px;
+  max-width: clamp(200px, 28vw, 320px);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -645,8 +645,9 @@ onBeforeUnmount(() => {
 }
 
 .tenant-switcher {
-  width: 216px;
-  flex-shrink: 0;
+  width: clamp(190px, 24vw, 248px);
+  flex-shrink: 1;
+  min-width: 148px;
 }
 
 .topbar-sep {
@@ -866,16 +867,19 @@ onBeforeUnmount(() => {
     gap: 8px;
   }
   .tenant-static-name {
-    max-width: 200px;
+    max-width: clamp(180px, 34vw, 260px);
   }
   .tenant-switcher {
-    width: 196px;
+    width: clamp(180px, 30vw, 224px);
   }
 }
 
 @media (max-width: 960px) {
   .hide-user-meta {
     display: none;
+  }
+  .tenant-static-name {
+    max-width: clamp(180px, 40vw, 260px);
   }
 }
 
@@ -885,10 +889,10 @@ onBeforeUnmount(() => {
     display: none;
   }
   .tenant-static-name {
-    max-width: 176px;
+    max-width: 100%;
   }
   .tenant-switcher {
-    width: 172px;
+    width: clamp(168px, 42vw, 220px);
   }
   .console-workspace {
     padding: 14px;
@@ -924,10 +928,19 @@ onBeforeUnmount(() => {
     gap: 6px;
   }
   .tenant-static-name {
-    max-width: 168px;
+    max-width: 100%;
   }
   .tenant-switcher {
-    width: 168px;
+    width: clamp(160px, 44vw, 210px);
+  }
+}
+
+@media (max-width: 640px) {
+  .tenant-type-tag {
+    display: none;
+  }
+  .health-pill {
+    padding: 0 8px;
   }
 }
 
@@ -935,8 +948,14 @@ onBeforeUnmount(() => {
   .health-pill {
     display: none;
   }
+  .search-trigger {
+    padding: 0 9px;
+  }
   .tenant-static-name {
-    max-width: 136px;
+    max-width: 100%;
+  }
+  .tenant-switcher {
+    width: clamp(148px, 48vw, 196px);
   }
 }
 </style>

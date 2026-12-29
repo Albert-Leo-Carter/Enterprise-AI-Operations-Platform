@@ -8,6 +8,7 @@ export interface ApiResponse<T> {
 export interface PaginatedData<T> {
   items: T[]
   total: number
+  active_total?: number
   page: number
   page_size: number
 }

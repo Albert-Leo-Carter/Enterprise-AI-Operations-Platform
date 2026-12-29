@@ -69,7 +69,7 @@
 
     <!-- Primary Real Live Telemetry KPI Strip -->
     <div class="kpi-section-label">
-      <span>核心集团治理与接入指标（{{ timeWindowLabel }} · 实时真实数据）</span>
+      <span>核心集团治理与接入指标（当前快照 / 累计口径 · 不受时间窗口过滤）</span>
       <span class="tabular-num" v-if="lastUpdatedAt">最后同步：{{ formatDateTime(lastUpdatedAt) }}</span>
     </div>
     <div class="kpi-grid-6">
@@ -77,27 +77,27 @@
         label="集团/租户组织节点"
         :value="orgCount"
         unit="个"
-        :subtitle="orgCount !== null ? `${timeWindowLabel} · 活跃组织数` : '需 iam:org:read 权限'"
+        :subtitle="orgCount !== null ? '当前快照 · 活跃组织数' : '需 iam:org:read 权限'"
         icon="Share"
         accent="primary"
         :source-kind="orgCount !== null ? 'LIVE_IAM' : 'NOT_CONNECTED'"
-        :source-label="orgCount !== null ? 'IAM 实测' : '权限受限'"
+        :source-label="orgCount !== null ? 'IAM 快照' : '权限受限'"
       />
       <KpiMetricCard
         :label="auth.isPlatform ? '平台纳管总租户' : '下属子公司数量'"
         :value="subsidiaryCount"
         unit="家"
-        :subtitle="subsidiaryCount !== null ? `${timeWindowLabel} · 集团层级治理` : '仅总部/平台可见'"
+        :subtitle="subsidiaryCount !== null ? '当前快照 · 集团层级治理' : '仅总部/平台可见'"
         icon="OfficeBuilding"
         accent="cyan"
         :source-kind="subsidiaryCount !== null ? 'LIVE_IAM' : 'NOT_CONNECTED'"
-        :source-label="subsidiaryCount !== null ? 'IAM 实测' : '隔离受限'"
+        :source-label="subsidiaryCount !== null ? 'IAM 快照' : '隔离受限'"
       />
       <KpiMetricCard
         label="已接入业务系统"
         :value="liveAppCount"
         :unit="`/ ${totalAppCount} 规划`"
-        subtitle="ReconcileX 已上线 · 4 项 PLANNED"
+        subtitle="当前快照 · ReconcileX 已上线"
         icon="Grid"
         accent="success"
         source-kind="LIVE_SYSTEM"
@@ -107,21 +107,21 @@
         label="待处理集团审批"
         :value="pendingApprovalCount"
         unit="单"
-        :subtitle="pendingApprovalCount !== null ? 'IAM 人员变更待审' : '需审批查看权限'"
+        :subtitle="pendingApprovalCount !== null ? '当前快照 · IAM 人员变更待审' : '需审批查看权限'"
         icon="Stamp"
         accent="warning"
         :source-kind="pendingApprovalCount !== null ? 'LIVE_IAM' : 'NOT_CONNECTED'"
-        :source-label="pendingApprovalCount !== null ? 'IAM 实测' : '权限受限'"
+        :source-label="pendingApprovalCount !== null ? 'IAM 快照' : '权限受限'"
       />
       <KpiMetricCard
         label="当前租户活跃用户"
-        :value="activeUsersCount"
+        :value="activeUsersDisplayValue"
         :unit="totalUsersCount !== null ? `/ ${totalUsersCount} 人` : ''"
-        :subtitle="`${timeWindowLabel} · 租户隔离口径`"
+        :subtitle="activeUsersSubtitle"
         icon="User"
         accent="primary"
-        :source-kind="activeUsersCount !== null ? 'LIVE_IAM' : 'NOT_CONNECTED'"
-        :source-label="activeUsersCount !== null ? 'IAM 实测' : '权限受限'"
+        :source-kind="activeUsersDisplayValue !== null ? 'LIVE_IAM' : 'NOT_CONNECTED'"
+        :source-label="activeUsersDisplayValue !== null ? (activeUsersSampleOnly ? '首页样本' : 'IAM 快照') : '权限受限'"
       />
       <KpiMetricCard
         label="核心平台健康度"
@@ -361,6 +361,8 @@ const orgCount = ref<number | null>(null)
 const subsidiaryCount = ref<number | null>(null)
 const totalUsersCount = ref<number | null>(null)
 const activeUsersCount = ref<number | null>(null)
+const activeUsersSampleOnly = ref(false)
+const activeUsersSampleSize = ref(0)
 const pendingApprovalCount = ref<number | null>(null)
 const subsidiaries = ref<SubsidiaryOverviewItem[]>([])
 const loginTelemetry = ref<LoginTelemetryBreakdown | null>(null)
@@ -372,6 +374,22 @@ const aiAnalytics = ref<GatewayUsageCostAnalytics | null>(null)
 const obsOnline = ref(false)
 const obsOverview = ref<ObsOverviewData | null>(null)
 const recentAlerts = ref<AlertEventRecord[]>([])
+let obsRequestSeq = 0
+let aiAnalyticsRequestSeq = 0
+
+const activeUsersDisplayValue = computed<number | string | null>(() => {
+  if (activeUsersCount.value === null) return null
+  if (activeUsersSampleOnly.value) return `≥${activeUsersCount.value}`
+  return activeUsersCount.value
+})
+
+const activeUsersSubtitle = computed(() => {
+  if (activeUsersCount.value === null) return '需 iam:user:read 权限'
+  if (activeUsersSampleOnly.value) {
+    return `当前快照 · 未返回全量活跃数（仅统计前 ${activeUsersSampleSize.value} 人）`
+  }
+  return '当前快照 · 全量租户隔离口径'
+})
 
 const liveAppCount = BUSINESS_APPLICATIONS_CATALOG.filter((a) => a.status === 'LIVE').length
 const totalAppCount = BUSINESS_APPLICATIONS_CATALOG.length
@@ -428,8 +446,10 @@ function countOrgNodes(nodes: OrgUnitNode[]): number {
 }
 
 async function loadObservabilityTelemetry(): Promise<void> {
+  const seq = ++obsRequestSeq
   try {
     const h = await checkObsHealthApi()
+    if (seq !== obsRequestSeq) return
     obsOnline.value = h.status === 'ready' || h.status === 'degraded'
     if (!obsOnline.value) {
       obsOverview.value = null
@@ -441,29 +461,44 @@ async function loadObservabilityTelemetry(): Promise<void> {
       getObsOverviewApi({ window_hours: windowHours.value, target_tenant_id: targetTid }),
       listAlertEventsApi({ target_tenant_id: targetTid, limit: 8 }),
     ])
+    if (seq !== obsRequestSeq) return
     obsOverview.value = ov.status === 'fulfilled' ? ov.value : null
     recentAlerts.value = alertRes.status === 'fulfilled' ? alertRes.value.items : []
   } catch {
+    if (seq !== obsRequestSeq) return
     obsOnline.value = false
     obsOverview.value = null
     recentAlerts.value = []
   }
 }
 
+async function loadAiGatewayAnalytics(): Promise<void> {
+  const seq = ++aiAnalyticsRequestSeq
+  try {
+    const h = await checkAiGatewayHealthApi()
+    if (seq !== aiAnalyticsRequestSeq) return
+    aiGatewayOnline.value = h.status === 'ready' || h.status === 'degraded'
+    if (!aiGatewayOnline.value) {
+      aiAnalytics.value = null
+      return
+    }
+    const days = timeWindow.value === '7d' ? 7 : timeWindow.value === '30d' ? 30 : 1
+    const res = await getUsageCostAnalyticsApi(days)
+    if (seq !== aiAnalyticsRequestSeq) return
+    aiAnalytics.value = res
+  } catch {
+    if (seq !== aiAnalyticsRequestSeq) return
+    aiGatewayOnline.value = false
+    aiAnalytics.value = null
+  }
+}
+
 async function handleWindowChange(): Promise<void> {
-  await Promise.allSettled([
-    loadObservabilityTelemetry(),
-    (async () => {
-      if (!aiGatewayOnline.value) return
-      const days = timeWindow.value === '7d' ? 7 : timeWindow.value === '30d' ? 30 : 1
-      try {
-        aiAnalytics.value = await getUsageCostAnalyticsApi(days)
-      } catch {
-        aiAnalytics.value = null
-      }
-    })(),
-  ])
-  lastUpdatedAt.value = new Date().toISOString()
+  const obsSeqBefore = obsRequestSeq + 1
+  await Promise.allSettled([loadObservabilityTelemetry(), loadAiGatewayAnalytics()])
+  if (obsRequestSeq === obsSeqBefore) {
+    lastUpdatedAt.value = new Date().toISOString()
+  }
 }
 
 async function loadDashboard(): Promise<void> {
@@ -475,20 +510,7 @@ async function loadDashboard(): Promise<void> {
   const tasks: Promise<void>[] = [
     ui.refreshHealth(),
     loadObservabilityTelemetry(),
-    checkAiGatewayHealthApi()
-      .then(async (h) => {
-        aiGatewayOnline.value = h.status === 'ready' || h.status === 'degraded'
-        if (aiGatewayOnline.value) {
-          const days = timeWindow.value === '7d' ? 7 : timeWindow.value === '30d' ? 30 : 1
-          aiAnalytics.value = await getUsageCostAnalyticsApi(days)
-        } else {
-          aiAnalytics.value = null
-        }
-      })
-      .catch(() => {
-        aiGatewayOnline.value = false
-        aiAnalytics.value = null
-      }),
+    loadAiGatewayAnalytics(),
   ]
 
   if (auth.hasPermission('iam:org:read')) {
@@ -536,9 +558,18 @@ async function loadDashboard(): Promise<void> {
       listUsersApi({ page: 1, page_size: 100 })
         .then((res) => {
           totalUsersCount.value = res.total
-          activeUsersCount.value = res.items.filter(
-            (u) => u.membership_status === 'ACTIVE' && u.user_status === 'ACTIVE'
-          ).length
+          if (typeof res.active_total === 'number') {
+            activeUsersCount.value = res.active_total
+            activeUsersSampleOnly.value = false
+            activeUsersSampleSize.value = res.total
+          } else {
+            const pageActive = res.items.filter(
+              (u) => u.membership_status === 'ACTIVE' && u.user_status === 'ACTIVE'
+            ).length
+            activeUsersCount.value = pageActive
+            activeUsersSampleOnly.value = res.total > res.items.length
+            activeUsersSampleSize.value = res.items.length
+          }
         })
         .catch((err) => {
           errors.push(`用户统计: ${extractErrorMessage(err)}`)
@@ -547,6 +578,8 @@ async function loadDashboard(): Promise<void> {
   } else {
     totalUsersCount.value = null
     activeUsersCount.value = null
+    activeUsersSampleOnly.value = false
+    activeUsersSampleSize.value = 0
   }
 
   if (auth.hasPermission('iam:personnel_change:read')) {

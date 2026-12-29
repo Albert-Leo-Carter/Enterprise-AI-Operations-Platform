@@ -196,7 +196,7 @@ export interface AgentApprovalRecord {
   risk_level: string
   proposed_action: Record<string, unknown>
   reason: string
-  status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'EXPIRED'
+  status: 'PENDING' | 'APPROVED' | 'REJECTED' | 'EXPIRED' | 'CANCELLED'
   requested_by: string
   reviewed_by: string | null
   review_comment: string | null

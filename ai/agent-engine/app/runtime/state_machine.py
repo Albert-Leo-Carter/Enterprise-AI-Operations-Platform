@@ -88,8 +88,19 @@ def transition_run_status(
     now = datetime.now(timezone.utc)
     run.status = tgt
     run.updated_at = now
-    if tgt == AgentRunStatus.RUNNING and run.started_at is None:
-        run.started_at = now
+    if tgt == AgentRunStatus.RUNNING:
+        if run.started_at is None:
+            run.started_at = now
+        run.completed_at = None
+        if error_code is None:
+            run.error_code = None
+        if error_message is None:
+            run.error_message = None
+    if tgt == AgentRunStatus.SUCCEEDED:
+        if error_code is None:
+            run.error_code = None
+        if error_message is None:
+            run.error_message = None
     if tgt in (
         AgentRunStatus.SUCCEEDED,
         AgentRunStatus.FAILED,

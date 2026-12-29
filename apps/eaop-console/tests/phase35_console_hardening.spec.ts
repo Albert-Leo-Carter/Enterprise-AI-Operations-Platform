@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import ElementPlus from 'element-plus'
+import ElementPlus, { ElMessageBox } from 'element-plus'
 import { nextTick } from 'vue'
 
 const { mockChartInstance, mockInit } = vi.hoisted(() => {
@@ -193,6 +193,7 @@ describe('Phase 3.5 Stage B — Console UI & ResizeObserver Hardening', () => {
     expect(approveBtn).toBeTruthy()
     expect(rejectBtn).toBeTruthy()
 
+    vi.spyOn(ElMessageBox, 'confirm').mockResolvedValueOnce('confirm' as never)
     await approveBtn!.trigger('click')
     await flushPromises()
     expect(mockReviewApproval).toHaveBeenCalledWith('ap-1', expect.objectContaining({ decision: 'APPROVED' }))
