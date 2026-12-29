@@ -158,11 +158,20 @@ class MockModelGatewayTransport:
             if "__SIMULATE_GATEWAY_503__" in last_user and len(self.calls) == 1:
                 return httpx.Response(503, json={"code": "MODEL_UNAVAILABLE", "message": "Simulated gateway 503"})
 
-            # Trigger deterministic tool call when prompt contains [CALL_TOOL:name:{json}] and tool has not yet run
-            match = re.search(r"\[CALL_TOOL:([A-Za-z0-9_\-]+):(\{.*?\})\]", last_user)
-            if match and not tool_obs:
-                tname = match.group(1)
-                args_str = match.group(2)
+            # Trigger deterministic single or multi-tool calls when prompt contains [CALL_TOOL:name:{json}] (T-05)
+            matches = list(re.finditer(r"\[CALL_TOOL:([A-Za-z0-9_\-]+):(\{.*?\})\]", last_user))
+            if matches and not tool_obs:
+                tcalls = []
+                for idx, m in enumerate(matches, start=1):
+                    tname = m.group(1)
+                    args_str = m.group(2)
+                    tcalls.append(
+                        {
+                            "id": f"call_{tname}_{len(self.calls)}_{idx}",
+                            "type": "function",
+                            "function": {"name": tname, "arguments": args_str},
+                        }
+                    )
                 return httpx.Response(
                     200,
                     json={
@@ -173,14 +182,8 @@ class MockModelGatewayTransport:
                             "provider_type": "mock",
                             "content": "",
                             "finish_reason": "tool_calls",
-                            "tool_calls": [
-                                {
-                                    "id": f"call_{tname}_{len(self.calls)}",
-                                    "type": "function",
-                                    "function": {"name": tname, "arguments": args_str},
-                                }
-                            ],
-                            "usage": {"input_tokens": 40, "output_tokens": 20, "cached_tokens": 0, "total_tokens": 60},
+                            "tool_calls": tcalls,
+                            "usage": {"input_tokens": 40, "output_tokens": 20 * len(tcalls), "cached_tokens": 0, "total_tokens": 40 + 20 * len(tcalls)},
                             "cost": {"total_cost": "0.000500", "currency": "USD"},
                         },
                     },

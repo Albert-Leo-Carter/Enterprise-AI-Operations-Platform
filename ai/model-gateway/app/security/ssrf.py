@@ -1,45 +1,31 @@
-"""SSRF protection for model provider endpoints."""
+"""SSRF protection for model provider endpoints (delegates to shared `eaop_platform_core.ssrf`)."""
 
 from __future__ import annotations
 
-import ipaddress
-from urllib.parse import urlparse
+from collections.abc import Callable
 
 from app.core.config import get_settings
 from app.core.errors import ValidationGatewayError
+from app.core.platform_bridge import SSRFBlockedError, shared_validate_endpoint_url
 
-_BLOCKED_METADATA_HOSTS = frozenset({"169.254.169.254", "metadata.google.internal", "100.100.100.200"})
 
-
-def validate_provider_endpoint(url: str, *, allow_mock: bool = False) -> str:
-    clean = (url or "").strip()
-    if allow_mock and clean.startswith("mock://"):
-        return clean
-    parsed = urlparse(clean)
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-        raise ValidationGatewayError("Endpoint must be a valid http:// or https:// URL")
-
-    host = parsed.hostname.lower()
-    if host in _BLOCKED_METADATA_HOSTS:
-        raise ValidationGatewayError(f"Endpoint host '{host}' is blocked by SSRF policy")
-
+def validate_provider_endpoint(
+    url: str,
+    *,
+    allow_mock: bool = False,
+    resolve_dns: bool = True,
+    resolver: Callable[..., list[tuple]] | None = None,
+) -> str:
+    """Validate a provider endpoint URL against group-wide SSRF policy (DNS + IPv4/IPv6 checks)."""
     settings = get_settings()
-    if host in settings.allowed_internal_hosts:
-        return clean.rstrip("/")
-
     try:
-        ip = ipaddress.ip_address(host)
-        if ip.is_link_local or ip.is_multicast or ip.is_unspecified:
-            raise ValidationGatewayError(f"Endpoint IP '{host}' is blocked by SSRF policy")
-        if (ip.is_private or ip.is_loopback) and host not in settings.allowed_internal_hosts:
-            raise ValidationGatewayError(
-                f"Private/loopback endpoint '{host}' requires explicit registration in ALLOWED_INTERNAL_ENDPOINTS"
-            )
-    except ValueError:
-        # Hostname (not literal IP)
-        if host.endswith(".internal") and host not in settings.allowed_internal_hosts:
-            raise ValidationGatewayError(
-                f"Internal hostname '{host}' requires explicit registration in ALLOWED_INTERNAL_ENDPOINTS"
-            )
-
-    return clean.rstrip("/")
+        clean_url, _ = shared_validate_endpoint_url(
+            url,
+            allowed_hosts=settings.allowed_internal_hosts,
+            allow_mock=allow_mock,
+            resolve_dns=resolve_dns,
+            resolver=resolver,
+        )
+    except SSRFBlockedError as exc:
+        raise ValidationGatewayError(str(exc)) from exc
+    return clean_url

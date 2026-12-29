@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import socket
 from uuid import uuid4
 
 import pytest
@@ -45,7 +46,11 @@ def test_multifernet_encryption_masking_and_secret_redaction() -> None:
 
 
 @pytest.mark.asyncio
-async def test_api_key_lifecycle_rotation_master_reencrypt_and_audit(db_session: AsyncSession) -> None:
+async def test_api_key_lifecycle_rotation_master_reencrypt_and_audit(db_session: AsyncSession, monkeypatch) -> None:
+    def _public_dns(_host: str, port: int, **_kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", _public_dns)
     tid = uuid4()
     uid = uuid4()
     k1 = Fernet.generate_key().decode("ascii")
@@ -125,7 +130,19 @@ async def test_api_key_lifecycle_rotation_master_reencrypt_and_audit(db_session:
 
 
 def test_ssrf_blocks_cloud_metadata_and_unauthorized_private_ips() -> None:
-    assert validate_provider_endpoint("https://api.openai.com/v1") == "https://api.openai.com/v1"
+    def _public_resolver(_host: str, port: int, **_kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
+
+    def _private_dns_resolver(_host: str, port: int, **_kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.42", port))]
+
+    def _mapped_ipv6_resolver(_host: str, port: int, **_kwargs):
+        return [(socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("::ffff:127.0.0.1", port, 0, 0))]
+
+    assert (
+        validate_provider_endpoint("https://api.openai.com/v1", resolver=_public_resolver)
+        == "https://api.openai.com/v1"
+    )
     assert validate_provider_endpoint("mock://eaop-local", allow_mock=True) == "mock://eaop-local"
 
     with pytest.raises(GatewayError):
@@ -136,3 +153,8 @@ def test_ssrf_blocks_cloud_metadata_and_unauthorized_private_ips() -> None:
         validate_provider_endpoint("http://10.0.0.12:8000")
     with pytest.raises(GatewayError):
         validate_provider_endpoint("file:///etc/passwd")
+    # MGW-02: DNS resolution blocking private IP & IPv4-mapped IPv6
+    with pytest.raises(GatewayError):
+        validate_provider_endpoint("https://rebind.evil.example/v1", resolver=_private_dns_resolver)
+    with pytest.raises(GatewayError):
+        validate_provider_endpoint("https://ipv6-rebind.evil.example/v1", resolver=_mapped_ipv6_resolver)

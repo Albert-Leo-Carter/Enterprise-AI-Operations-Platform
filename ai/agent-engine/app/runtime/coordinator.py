@@ -20,7 +20,7 @@ from uuid import UUID, uuid4
 from redis.exceptions import AuthenticationError, NoPermissionError
 
 from app.core.config import get_settings
-from app.core.errors import AgentErrorCode, ConflictError
+from app.core.errors import AgentErrorCode, AgentEngineError, ConflictError
 
 _LUA_SAFE_RELEASE = """
 if redis.call("get", KEYS[1]) == ARGV[1] then
@@ -71,12 +71,23 @@ class RunLease:
 
 
 class RunCoordinator:
-    def __init__(self, *, redis_url: str | None = None, key_prefix: str | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        redis_url: str | None = None,
+        key_prefix: str | None = None,
+        fail_closed_on_redis_error: bool | None = None,
+    ) -> None:
         settings = get_settings()
         self.redis_url = (redis_url if redis_url is not None else settings.REDIS_URL).strip()
         self.key_prefix = key_prefix or settings.REDIS_KEY_PREFIX
         if not self.key_prefix.endswith(":"):
             self.key_prefix += ":"
+        self.fail_closed_on_redis_error = (
+            bool(fail_closed_on_redis_error)
+            if fail_closed_on_redis_error is not None
+            else bool(settings.COORDINATOR_FAIL_CLOSED_ON_REDIS_ERROR)
+        )
         self._redis: Any = None
         self._last_backend: str = "in_memory_fallback"
         self._lock = asyncio.Lock()
@@ -254,13 +265,19 @@ class RunCoordinator:
                 )
             except ConflictError:
                 raise
-            except (AuthenticationError, NoPermissionError):
+            except (AuthenticationError, NoPermissionError) as exc:
                 if self.redis_url:
-                    await self.reset_connection()
+                    await self.reset_connection(expected_client=r)
+                    if self.fail_closed_on_redis_error:
+                        raise AgentEngineError(
+                            "Redis coordinator authentication failed; failing closed to prevent split-brain",
+                            code=AgentErrorCode.UPSTREAM_UNAVAILABLE,
+                            status_code=503,
+                        ) from exc
                 break
-            except Exception:
+            except Exception as exc:
                 if self.redis_url:
-                    await self.reset_connection()
+                    await self.reset_connection(expected_client=r)
                     if lock_acquired or t_incremented or a_incremented:
                         try:
                             fresh = self._get_redis()
@@ -275,6 +292,12 @@ class RunCoordinator:
                             await self.reset_connection()
                     if attempt == 0:
                         continue
+                    if self.fail_closed_on_redis_error:
+                        raise AgentEngineError(
+                            "Redis coordinator unavailable; failing closed to prevent split-brain",
+                            code=AgentErrorCode.UPSTREAM_UNAVAILABLE,
+                            status_code=503,
+                        ) from exc
                 break
 
         self._last_backend = "memory_fallback"

@@ -27,6 +27,7 @@ async def chat_completions(
     identity: GatewayIdentity = Depends(require_gateway_permission("ai:model:invoke")),
     session: AsyncSession = Depends(get_db_session),
 ):
+    req_bytes = len(await request.body())
     messages = [
         ChatMessage(role=m.role, content=m.content, name=m.name, tool_call_id=m.tool_call_id)
         for m in payload.messages
@@ -47,6 +48,7 @@ async def chat_completions(
             required_capabilities=payload.required_capabilities,
             temperature=payload.temperature,
             max_tokens=payload.max_tokens,
+            request_bytes=req_bytes,
             is_disconnected=request.is_disconnected,
         )
         return StreamingResponse(
@@ -73,6 +75,7 @@ async def chat_completions(
         tools=payload.tools,
         response_format=payload.response_format,
         preferred_currency=payload.preferred_currency,
+        request_bytes=req_bytes,
     )
     return ApiResponse(data=result, trace_id=request.state.trace_id)
 
@@ -84,6 +87,7 @@ async def create_embeddings(
     identity: GatewayIdentity = Depends(require_gateway_permission("ai:model:invoke")),
     session: AsyncSession = Depends(get_db_session),
 ) -> ApiResponse[dict[str, object]]:
+    req_bytes = len(await request.body())
     res = await invocation_service.invoke_embedding(
         session,
         tenant_id=identity.tenant_id,
@@ -93,6 +97,7 @@ async def create_embeddings(
         inputs=payload.inputs,
         model_name=payload.model,
         dimensions=payload.dimensions,
+        request_bytes=req_bytes,
     )
     return ApiResponse(data=res, trace_id=request.state.trace_id)
 
@@ -104,6 +109,7 @@ async def create_rerank(
     identity: GatewayIdentity = Depends(require_gateway_permission("ai:model:invoke")),
     session: AsyncSession = Depends(get_db_session),
 ) -> ApiResponse[dict[str, object]]:
+    req_bytes = len(await request.body())
     res = await invocation_service.invoke_rerank(
         session,
         tenant_id=identity.tenant_id,
@@ -114,5 +120,6 @@ async def create_rerank(
         documents=payload.documents,
         top_n=payload.top_n,
         model_name=payload.model,
+        request_bytes=req_bytes,
     )
     return ApiResponse(data=res, trace_id=request.state.trace_id)

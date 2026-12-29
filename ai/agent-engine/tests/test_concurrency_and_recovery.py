@@ -291,13 +291,20 @@ async def test_redis_lua_lease_safety_and_run_timeout_status(
 
 @pytest.mark.asyncio
 async def test_tool_receipt_idempotency_prevents_duplicate_side_effects_on_recovery(
-    db_session: AsyncSession,
+    db_session: AsyncSession, monkeypatch
 ) -> None:
     """Section 4 (#4/#6): Replaying tool execution on recovery reuses SUCCEEDED receipt with zero duplicate calls."""
+    import socket
     import httpx
     from app.core.iam_auth import AgentIdentity
     from app.models.agent import AgentTool
     from app.tools.executor import ToolExecutor
+
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda _h, p, **_kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", p))],
+    )
 
     tid = uuid4()
     uid = uuid4()

@@ -2,7 +2,7 @@ FROM python:3.12-slim-bookworm
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PYTHONPATH=/app:/shared/iam_sdk
+    PYTHONPATH=/app:/shared/iam_sdk:/shared/platform_core
 
 WORKDIR /app
 
@@ -13,6 +13,7 @@ COPY ai/model-gateway/requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -r /app/requirements.txt
 
 COPY --chown=appuser:appgroup shared/iam_sdk /shared/iam_sdk
+COPY --chown=appuser:appgroup shared/platform_core /shared/platform_core
 COPY --chown=appuser:appgroup ai/model-gateway/alembic.ini /app/alembic.ini
 COPY --chown=appuser:appgroup ai/model-gateway/migrations /app/migrations
 COPY --chown=appuser:appgroup ai/model-gateway/app /app/app

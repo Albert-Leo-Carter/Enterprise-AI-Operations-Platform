@@ -86,6 +86,7 @@ class GeminiAdapter(ProviderAdapter):
             data={"request_id": req.request_id, "model": cfg.model_name, "provider": self.provider_type},
         )
         usage = TokenUsage()
+        saw_upstream_usage = False
         finish_reason = "stop"
         total_chars = 0
         try:
@@ -106,6 +107,8 @@ class GeminiAdapter(ProviderAdapter):
                                 output_tokens=int(um.get("candidatesTokenCount", 0) or 0),
                                 cached_tokens=int(um.get("cachedContentTokenCount", 0) or 0),
                             )
+                            if usage.input_tokens > 0 or usage.output_tokens > 0:
+                                saw_upstream_usage = True
                         cands = chunk.get("candidates") or []
                         if cands:
                             if cands[0].get("finishReason"):
@@ -121,16 +124,17 @@ class GeminiAdapter(ProviderAdapter):
         except Exception as exc:
             raise classify_transport_error(exc, provider_type=self.provider_type) from exc
 
-        yield UnifiedStreamEvent(
-            event="usage",
-            data={
-                "request_id": req.request_id,
-                "input_tokens": usage.input_tokens,
-                "output_tokens": usage.output_tokens,
-                "cached_tokens": usage.cached_tokens,
-                "total_tokens": usage.total_tokens,
-            },
-        )
+        if saw_upstream_usage:
+            yield UnifiedStreamEvent(
+                event="usage",
+                data={
+                    "request_id": req.request_id,
+                    "input_tokens": usage.input_tokens,
+                    "output_tokens": usage.output_tokens,
+                    "cached_tokens": usage.cached_tokens,
+                    "total_tokens": usage.total_tokens,
+                },
+            )
         yield UnifiedStreamEvent(
             event="message_complete",
             data={

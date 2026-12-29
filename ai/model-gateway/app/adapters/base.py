@@ -233,7 +233,11 @@ class ProviderAdapter(ABC):
             write=cfg.connect_timeout,
             pool=cfg.connect_timeout,
         )
-        kwargs: dict[str, Any] = {"timeout": timeout}
+        kwargs: dict[str, Any] = {
+            "timeout": timeout,
+            "trust_env": False,
+            "follow_redirects": False,
+        }
         if cfg.http_transport is not None:
             kwargs["transport"] = cfg.http_transport
         return httpx.AsyncClient(**kwargs)
