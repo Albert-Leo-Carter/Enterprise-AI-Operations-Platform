@@ -10,7 +10,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import get_settings
+from app.core.config import VALID_AUTH_MODES, get_settings
 from app.core.exceptions import ReconcileXError, UnauthorizedError
 from app.core.iam_bridge import is_iam_rs256_token, resolve_iam_tenant_context
 from app.core.security import decode_access_token, is_token_revoked, require_permission
@@ -29,7 +29,9 @@ async def get_current_context(
     if not credentials or credentials.scheme.lower() != "bearer":
         raise UnauthorizedError("Missing Bearer authentication token")
 
-    auth_mode = get_settings().AUTH_MODE.strip().lower()
+    auth_mode = (get_settings().AUTH_MODE or "").strip().lower()
+    if auth_mode not in VALID_AUTH_MODES:
+        raise UnauthorizedError("Authentication service misconfigured (invalid AUTH_MODE)")
     raw_token = credentials.credentials
     if auth_mode == "iam":
         if not is_iam_rs256_token(raw_token):
@@ -37,6 +39,8 @@ async def get_current_context(
         return await resolve_iam_tenant_context(session=session, raw_token=raw_token, request=request)
     if auth_mode == "hybrid" and is_iam_rs256_token(raw_token):
         return await resolve_iam_tenant_context(session=session, raw_token=raw_token, request=request)
+    if auth_mode == "local" and is_iam_rs256_token(raw_token):
+        raise UnauthorizedError("EAOP IAM RS256 tokens are not accepted in 'local' auth mode")
 
     payload = decode_access_token(raw_token)
     jti = payload.get("jti")

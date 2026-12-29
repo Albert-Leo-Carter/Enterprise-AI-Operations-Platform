@@ -26,11 +26,29 @@ apiClient.interceptors.response.use(
   }
 )
 
+const pendingIdempotencyKeys = new Map<string, string>()
+
 export function createIdempotencyKey(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID()
   }
   return `idem_${Date.now()}_${Math.random().toString(36).slice(2, 12)}`
+}
+
+/**
+ * Return a stable Idempotency-Key for a logical write operation scope so retries/double-clicks
+ * reuse the exact same key until the request succeeds and clears the scope (RX2-06).
+ */
+export function getOrCreateScopedIdempotencyKey(scopeKey: string): string {
+  const existing = pendingIdempotencyKeys.get(scopeKey)
+  if (existing) return existing
+  const fresh = createIdempotencyKey()
+  pendingIdempotencyKeys.set(scopeKey, fresh)
+  return fresh
+}
+
+export function clearScopedIdempotencyKey(scopeKey: string): void {
+  pendingIdempotencyKeys.delete(scopeKey)
 }
 
 export function extractErrorMessage(err: unknown): string {

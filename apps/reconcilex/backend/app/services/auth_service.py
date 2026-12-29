@@ -12,6 +12,7 @@ from app.core.decimal_utils import ZERO_DECIMAL, format_money, parse_money
 from app.core.exceptions import ConflictError, NotFoundError, ReconcileXError, UnauthorizedError
 from app.core.security import (
     ROLE_PERMISSIONS,
+    account_login_rate_limiter,
     create_access_token,
     hash_password,
     login_rate_limiter,
@@ -182,8 +183,10 @@ async def authenticate_user(
 ) -> TokenResponse:
     tenant_code = payload.tenant_code.strip()
     email = payload.email.lower().strip()
-    rate_key = f"{tenant_code}:{email}:{client_ip or 'unknown'}"
+    rate_key = f"ip:{tenant_code}:{email}:{client_ip or 'unknown'}"
+    account_rate_key = f"acct:{tenant_code}:{email}"
     login_rate_limiter.check_allowed(rate_key)
+    account_login_rate_limiter.check_allowed(account_rate_key)
 
     tenant = await session.scalar(
         select(Tenant).where(Tenant.tenant_code == tenant_code, Tenant.status == "ACTIVE")
@@ -191,6 +194,7 @@ async def authenticate_user(
     if not tenant:
         verify_dummy_password(payload.password)
         login_rate_limiter.record_failure(rate_key)
+        account_login_rate_limiter.record_failure(account_rate_key)
         raise UnauthorizedError("Invalid tenant code or credentials")
 
     await apply_async_rls_context(session, tenant.id)
@@ -205,6 +209,7 @@ async def authenticate_user(
     if not user:
         verify_dummy_password(payload.password)
         login_rate_limiter.record_failure(rate_key)
+        account_login_rate_limiter.record_failure(account_rate_key)
         await write_audit_log(
             session,
             tenant_id=tenant.id,
@@ -220,6 +225,7 @@ async def authenticate_user(
 
     if not verify_password(payload.password, user.password_hash):
         login_rate_limiter.record_failure(rate_key)
+        account_login_rate_limiter.record_failure(account_rate_key)
         await write_audit_log(
             session,
             tenant_id=tenant.id,
@@ -235,6 +241,7 @@ async def authenticate_user(
         raise UnauthorizedError("Invalid tenant code or credentials")
 
     login_rate_limiter.reset(rate_key)
+    account_login_rate_limiter.reset(account_rate_key)
     profile = await _build_user_profile(session, tenant, user)
     token = create_access_token(
         user_id=user.id,
@@ -258,12 +265,34 @@ async def authenticate_user(
     return TokenResponse(access_token=token, profile=profile)
 
 
-async def get_user_profile(session: AsyncSession, *, tenant_id: UUID, user_id: UUID) -> UserProfile:
+async def get_user_profile(
+    session: AsyncSession,
+    *,
+    tenant_id: UUID,
+    user_id: UUID,
+    override_roles: list[str] | None = None,
+    override_permissions: list[str] | None = None,
+) -> UserProfile:
     tenant = await session.scalar(select(Tenant).where(Tenant.id == tenant_id))
     user = await session.scalar(select(User).where(User.id == user_id, User.tenant_id == tenant_id))
     if not tenant or not user:
         raise NotFoundError("User or tenant not found")
-    return await _build_user_profile(session, tenant, user)
+    profile = await _build_user_profile(session, tenant, user)
+    if override_roles is not None or override_permissions is not None:
+        return UserProfile(
+            user_id=profile.user_id,
+            tenant_id=profile.tenant_id,
+            tenant_code=profile.tenant_code,
+            tenant_name=profile.tenant_name,
+            email=profile.email,
+            full_name=profile.full_name,
+            roles=sorted(set(override_roles)) if override_roles is not None else profile.roles,
+            permissions=(
+                sorted(set(override_permissions)) if override_permissions is not None else profile.permissions
+            ),
+            approval_policy=profile.approval_policy,
+        )
+    return profile
 
 
 async def create_tenant_user(

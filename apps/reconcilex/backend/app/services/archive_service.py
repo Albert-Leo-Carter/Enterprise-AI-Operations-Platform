@@ -14,6 +14,7 @@ Invariants:
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import tempfile
 from datetime import date, datetime, timedelta, timezone
@@ -30,8 +31,9 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.decimal_utils import ZERO_DECIMAL, format_money, quantize_money
 from app.core.exceptions import NotFoundError
+from app.core.platform_bridge import shared_redact_sensitive_text
 from app.core.security import acquire_distributed_lock
-from app.core.tenant import apply_sync_rls_context
+from app.core.tenant import apply_sync_rls_context, tenant_sync_session
 from app.db.session import SyncSessionLocal
 from app.models.archive import ColdArchiveRecord
 from app.models.carryover import CrossPeriodCarryover
@@ -43,6 +45,7 @@ from app.models.tenant import Tenant
 
 _CLOSED_EXCEPTION_STATUSES: frozenset[str] = frozenset({"CLOSED_VERIFIED", "IGNORED"})
 _ACTIVE_JOB_STATUSES: frozenset[str] = frozenset({"PENDING", "RUNNING"})
+logger = logging.getLogger(__name__)
 
 
 class ArchiveStorageBackend(Protocol):
@@ -683,25 +686,35 @@ def run_scheduled_cold_archive_all_tenants() -> dict[str, Any]:
         total_archived = 0
         total_skipped = 0
         total_failed = 0
+        failed_tenants = 0
         for tid in tenant_ids:
-            with SyncSessionLocal() as s:
-                res = run_tenant_cold_archive_sync(
-                    s,
-                    tenant_id=tid,
-                    retention_days=settings.COLD_ARCHIVE_RETENTION_DAYS,
-                    dry_run=False,
-                    prune_hot_files=settings.COLD_ARCHIVE_PRUNE_HOT_FILES,
-                    limit=50,
-                    triggered_by=None,
-                    trace_id="beat-cold-archive",
+            try:
+                with tenant_sync_session(tid, trace_id="beat-cold-archive", verify_active=False) as s:
+                    res = run_tenant_cold_archive_sync(
+                        s,
+                        tenant_id=tid,
+                        retention_days=settings.COLD_ARCHIVE_RETENTION_DAYS,
+                        dry_run=False,
+                        prune_hot_files=settings.COLD_ARCHIVE_PRUNE_HOT_FILES,
+                        limit=50,
+                        triggered_by=None,
+                        trace_id="beat-cold-archive",
+                    )
+                    total_archived += res["archived"]
+                    total_skipped += res["skipped"]
+                    total_failed += res["failed"]
+            except Exception as exc:
+                failed_tenants += 1
+                logger.error(
+                    "Scheduled cold archive failed for tenant %s: %s",
+                    tid,
+                    shared_redact_sensitive_text(str(exc)),
                 )
-                total_archived += res["archived"]
-                total_skipped += res["skipped"]
-                total_failed += res["failed"]
 
         return {
             "tenants_scanned": len(tenant_ids),
             "archived": total_archived,
             "skipped": total_skipped,
             "failed": total_failed,
+            "failed_tenants": failed_tenants,
         }
