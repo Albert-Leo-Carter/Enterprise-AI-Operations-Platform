@@ -9,6 +9,7 @@ export default defineConfig(({ mode }) => {
   const aiTarget = env.VITE_AI_PROXY_TARGET || 'http://127.0.0.1:8095'
   const agentTarget = env.VITE_AGENT_PROXY_TARGET || 'http://127.0.0.1:8096'
   const orchTarget = env.VITE_ORCH_PROXY_TARGET || 'http://127.0.0.1:8097'
+  const ragTarget = env.VITE_RAG_PROXY_TARGET || 'http://127.0.0.1:8098'
 
   return {
     plugins: [vue()],
@@ -50,6 +51,11 @@ export default defineConfig(({ mode }) => {
           target: orchTarget,
           changeOrigin: true,
           rewrite: (p) => p.replace(/^\/orch-api/, ''),
+        },
+        '/rag-api': {
+          target: ragTarget,
+          changeOrigin: true,
+          rewrite: (p) => p.replace(/^\/rag-api/, ''),
         },
       },
     },

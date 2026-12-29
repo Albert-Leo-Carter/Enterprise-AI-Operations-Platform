@@ -3,15 +3,28 @@
     <div class="eaop-page-header">
       <div>
         <h1 class="eaop-page-title">
-          企业知识库中心
-          <ContractBadge kind="NOT_CONNECTED" text="M6 RAG Engine 待交付" />
+          企业知识库、RAG、五层记忆与工具目录（M6）
+          <StatusPulse v-if="m6Online" tone="live" label="M6 知识与记忆引擎在线" />
+          <ContractBadge v-else kind="NOT_CONNECTED" text="M6 RAG Engine 暂未连接" />
         </h1>
         <p class="eaop-page-subtitle">
-          对接 <code>ai/knowledge-base/</code> 与 <code>ai/rag-engine/</code> · 预留 BM25、向量检索、混合检索、RRF、Reranker、MilvusAdapter 与后端租户硬过滤。
+          对接 <code>ai/rag-engine/</code>（端口 8098）· 提供多租户知识库与文档切片、Hybrid RAG 混合检索与引用溯源、五层受控记忆与隐私一键擦除、统一工具目录与租户授权。
         </p>
       </div>
-      <el-button size="small" type="primary" disabled>新建知识库（M6 开放）</el-button>
+      <div class="header-actions">
+        <el-button size="small" plain :loading="checkingHealth || loadingKbs" @click="bootstrapM6">
+          刷新 M6 状态
+        </el-button>
+      </div>
     </div>
+
+    <el-alert
+      v-if="isReadonly"
+      title="当前处于集团总部只读监管视角：可查看知识库、文档切片、检索结果、五层记忆与工具目录，所有新建、入库、擦除与授权写操作已禁用并由后端强拦截。"
+      type="warning"
+      show-icon
+      :closable="false"
+    />
 
     <GlassCard variant="ai">
       <div class="pipeline-bar">
@@ -25,92 +38,83 @@
       </div>
     </GlassCard>
 
+    <el-alert
+      v-if="!m6Online && !checkingHealth"
+      title="M6 RAG / Memory / Tool Registry 后端暂未连接（/rag-api/health/ready 不可达）。当前不展示任何虚构知识库、切片、记忆或工具数据；启动 M6 服务后点击「刷新 M6 状态」即可接入。"
+      type="info"
+      show-icon
+      :closable="false"
+    />
+
     <GlassCard>
-      <el-tabs v-model="activeTab">
+      <el-tabs v-model="activeTab" @tab-change="handleTabChange">
         <el-tab-pane label="知识库与文档管线" name="kbs">
-          <el-table :data="[]" border empty-text="M6 RAG Engine 后端尚未接入；当前租户暂无已入库知识库文档（严禁展示虚构切片或向量数据）">
-            <el-table-column label="知识库名称" min-width="180" />
-            <el-table-column label="访问权限范围" width="140" />
-            <el-table-column label="向量后端" width="140" />
-            <el-table-column label="文档数" width="90" />
-            <el-table-column label="Chunk 切片数" width="120" />
-            <el-table-column label="Embedding / 索引状态" width="170" />
-          </el-table>
-
-          <div class="upload-placeholder">
-            <div>
-              <strong>文件上传入口（PDF / DOCX / XLSX / MD / TXT）</strong>
-              <p>入库前自动执行 SHA-256 去重与 PG16 <code>FORCE RLS</code> 租户打标，待 M6 后端就绪后激活上传。</p>
-            </div>
-            <el-button size="small" disabled>选择文档上传（M6 开放）</el-button>
-          </div>
+          <KnowledgeBasePanel
+            v-if="m6Online"
+            :knowledge-bases="knowledgeBases"
+            :loading-kbs="loadingKbs"
+            :can-read-kb="canReadKb"
+            :can-manage-kb="canManageKb"
+            :is-readonly="isReadonly"
+            @refresh-kbs="loadKnowledgeBases"
+          />
+          <el-empty
+            v-else
+            description="M6 后端未在线，当前无实时知识库数据（严禁伪造假数据）"
+            :image-size="68"
+          />
         </el-tab-pane>
 
-        <el-tab-pane label="混合检索与引用溯源测试台" name="playground">
-          <div class="rag-split">
-            <el-form :model="queryForm" label-position="top" class="rag-form">
-              <el-form-item label="检索测试语句">
-                <el-input
-                  v-model="queryForm.query"
-                  type="textarea"
-                  :rows="3"
-                  placeholder="输入业务制度、对账规则或 SOP 查询语句（例如：超过 5 万元异常需要几级审批？）"
-                />
-              </el-form-item>
-
-              <div class="form-row-2">
-                <el-form-item label="检索策略">
-                  <el-select v-model="queryForm.retrieval_mode" style="width: 100%">
-                    <el-option label="混合检索 + RRF (HYBRID_RRF)" value="HYBRID_RRF" />
-                    <el-option label="BM25 词法精确检索" value="BM25" />
-                    <el-option label="稠密向量语义检索" value="VECTOR" />
-                  </el-select>
-                </el-form-item>
-                <el-form-item label="向量后端适配">
-                  <el-select v-model="queryForm.vector_backend" style="width: 100%">
-                    <el-option label="PG16 混合检索引擎 (默认零增量)" value="PG_HYBRID" />
-                    <el-option label="MilvusAdapter (Milvus 2.6.25)" value="MILVUS_ADAPTER" />
-                  </el-select>
-                </el-form-item>
-              </div>
-
-              <div class="form-row-3">
-                <el-form-item label="Top-K">
-                  <el-input-number v-model="queryForm.top_k" :min="1" :max="20" style="width: 100%" />
-                </el-form-item>
-                <el-form-item label="启用 RRF 融合">
-                  <el-switch v-model="queryForm.enable_rrf" />
-                </el-form-item>
-                <el-form-item label="启用 Reranker 重排">
-                  <el-switch v-model="queryForm.enable_reranker" />
-                </el-form-item>
-              </div>
-
-              <el-button type="primary" plain @click="handleTestQuery">校验检索契约</el-button>
-            </el-form>
-
-            <div class="rag-result-pane">
-              <div class="result-head">
-                <strong>引用溯源输出区（Citation Provenance）</strong>
-                <ContractBadge kind="NOT_CONNECTED" text="待 M6 后端返回" />
-              </div>
-              <el-alert
-                v-if="contractHint"
-                :title="contractHint"
-                type="info"
-                show-icon
-                :closable="false"
-                style="margin-bottom: 12px"
-              />
-              <pre class="eaop-code-block">{{ JSON.stringify(previewRequestPayload, null, 2) }}</pre>
-            </div>
-          </div>
+        <el-tab-pane label="混合检索与引用溯源" name="playground" lazy>
+          <HybridRagPanel
+            v-if="m6Online"
+            :knowledge-bases="knowledgeBases"
+            :can-query-rag="canQueryRag"
+            :can-read-audits="canReadAudits"
+          />
+          <el-empty
+            v-else
+            description="M6 后端未在线，无法执行 Hybrid RAG 检索"
+            :image-size="68"
+          />
         </el-tab-pane>
 
-        <el-tab-pane label="RAG & Memory 接口契约" name="contracts">
+        <el-tab-pane label="五层受控记忆与隐私治理" name="memories" lazy>
+          <FiveLayerMemoryPanel
+            v-if="m6Online"
+            :can-read-memory="canReadMemory"
+            :can-write-memory="canWriteMemory"
+            :can-manage-memory="canManageMemory"
+            :can-read-audits="canReadAudits"
+            :is-readonly="isReadonly"
+          />
+          <el-empty
+            v-else
+            description="M6 后端未在线，无法读取五层受控记忆"
+            :image-size="68"
+          />
+        </el-tab-pane>
+
+        <el-tab-pane label="统一工具目录与授权" name="tools" lazy>
+          <ToolRegistryPanel
+            v-if="m6Online"
+            :can-read-tools="canReadTools"
+            :can-manage-tools="canManageTools"
+            :can-invoke-tools="canInvokeTools"
+            :can-read-audits="canReadAudits"
+            :is-readonly="isReadonly"
+          />
+          <el-empty
+            v-else
+            description="M6 后端未在线，无法读取统一工具目录"
+            :image-size="68"
+          />
+        </el-tab-pane>
+
+        <el-tab-pane label="M6 接口契约" name="contracts" lazy>
           <ApiContractTable
-            title="企业知识库、RAG 检索与五层记忆契约（M6）"
-            description="强制后端前置过滤租户与知识库 ACL，禁止全量检索后再于前端过滤。"
+            title="企业知识库、Hybrid RAG、五层记忆与工具目录契约（M6 · /rag-api）"
+            description="全部接口由后端基于 RS256 JWT 强制前置过滤租户与 ACL，PG16 9 表开启 FORCE RLS，3 张审计表启用 Append-Only 触发器。"
             :contracts="contracts"
           />
         </el-tab-pane>
@@ -120,49 +124,111 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import GlassCard from '@/components/GlassCard.vue'
 import ContractBadge from '@/components/ContractBadge.vue'
+import StatusPulse from '@/components/StatusPulse.vue'
 import ApiContractTable from '@/components/ApiContractTable.vue'
+import KnowledgeBasePanel from './components/KnowledgeBasePanel.vue'
+import HybridRagPanel from './components/HybridRagPanel.vue'
+import FiveLayerMemoryPanel from './components/FiveLayerMemoryPanel.vue'
+import ToolRegistryPanel from './components/ToolRegistryPanel.vue'
 import { RAG_MEMORY_CONTRACTS } from '@/api/contracts'
+import { checkRagEngineHealthApi, listKnowledgeBasesApi } from '@/api/ragMemory'
 import { useAuthStore } from '@/stores/auth'
-import type { RagQueryConfigContract } from '@/types/console'
+import type { KnowledgeBaseRecord } from '@/types/ragMemory'
 
+const VALID_TABS = new Set(['kbs', 'playground', 'memories', 'tools', 'contracts'])
+
+const route = useRoute()
+const router = useRouter()
 const auth = useAuthStore()
-const activeTab = ref('kbs')
+
+const activeTab = ref<string>(resolveInitialTab())
 const contracts = RAG_MEMORY_CONTRACTS
-const contractHint = ref('')
+
+const m6Online = ref(false)
+const checkingHealth = ref(false)
+const knowledgeBases = ref<KnowledgeBaseRecord[]>([])
+const loadingKbs = ref(false)
+
+const isReadonly = computed(() => auth.isSupervisory)
+const canReadKb = computed(() => auth.hasPermission('ai:kb:read'))
+const canManageKb = computed(() => !auth.isSupervisory && auth.hasPermission('ai:kb:manage'))
+const canQueryRag = computed(() => auth.hasPermission('ai:rag:query'))
+const canReadMemory = computed(() => auth.hasPermission('ai:memory:read'))
+const canWriteMemory = computed(() => !auth.isSupervisory && auth.hasPermission('ai:memory:write'))
+const canManageMemory = computed(() => !auth.isSupervisory && auth.hasPermission('ai:memory:manage'))
+const canReadTools = computed(() => auth.hasPermission('ai:tool:read'))
+const canManageTools = computed(() => !auth.isSupervisory && auth.hasPermission('ai:tool:manage'))
+const canInvokeTools = computed(() => !auth.isSupervisory && auth.hasPermission('ai:tool:invoke'))
+const canReadAudits = computed(() => auth.hasPermission('ai:audit:read'))
 
 const ingestionSteps = [
-  { code: 'parse', title: '文档解析', desc: 'PDF / DOCX / XLSX / MD 锚点提取' },
+  { code: 'parse', title: '文档解析 & 防重', desc: 'MD/TXT/JSON/CSV/HTML/PDF/DOCX/XLSX · SHA-256' },
   { code: 'chunk', title: '结构化 Chunk', desc: '标题感知与重叠窗口切片' },
-  { code: 'embed', title: 'Embedding 向量化', desc: 'BGE / OpenAI 可插拔模型' },
-  { code: 'index', title: '双路混合索引', desc: 'BM25 + PG16 / MilvusAdapter' },
-  { code: 'rerank', title: 'RRF & Reranker', desc: '租户前置过滤 + 强引用溯源' },
+  { code: 'embed', title: 'M3 Embedding', desc: '短事务提交后调用统一模型网关' },
+  { code: 'hybrid', title: 'BM25 + 向量 RRF', desc: '租户与 ACL 前置硬过滤 + Rerank 精排' },
+  { code: 'gov', title: '五层记忆 & 工具目录', desc: 'PII 脱敏 / 隐私擦除 / SSRF 阻断限流' },
 ] as const
 
-const queryForm = reactive<RagQueryConfigContract>({
-  kb_ids: [],
-  query: '',
-  retrieval_mode: 'HYBRID_RRF',
-  top_k: 5,
-  bm25_weight: 0.45,
-  vector_weight: 0.55,
-  enable_rrf: true,
-  enable_reranker: true,
-  vector_backend: 'PG_HYBRID',
-})
-
-const previewRequestPayload = computed(() => ({
-  endpoint: 'POST /ai-api/api/v1/ai/rag/query',
-  enforced_tenant_context: auth.profile?.tenant_code || 'resolved-from-jwt-server-side',
-  payload: { ...queryForm },
-}))
-
-function handleTestQuery(): void {
-  contractHint.value =
-    '当前处于 M2 门户建设阶段，M6 RAG Engine 后端接口尚未启动；上方已校验标准请求契约（绝不返回虚构检索命中结果）。'
+function resolveInitialTab(): string {
+  const q = typeof route.query.tab === 'string' ? route.query.tab : ''
+  return VALID_TABS.has(q) ? q : 'kbs'
 }
+
+watch(
+  () => route.query.tab,
+  (val) => {
+    if (typeof val === 'string' && VALID_TABS.has(val) && val !== activeTab.value) {
+      activeTab.value = val
+    }
+  }
+)
+
+function handleTabChange(name: string | number): void {
+  const tabName = String(name)
+  if (route.query.tab !== tabName) {
+    void router.replace({ query: { ...route.query, tab: tabName } })
+  }
+}
+
+async function loadKnowledgeBases(): Promise<void> {
+  if (!m6Online.value || !canReadKb.value) {
+    knowledgeBases.value = []
+    return
+  }
+  loadingKbs.value = true
+  try {
+    knowledgeBases.value = await listKnowledgeBasesApi()
+  } catch {
+    knowledgeBases.value = []
+  } finally {
+    loadingKbs.value = false
+  }
+}
+
+async function bootstrapM6(): Promise<void> {
+  checkingHealth.value = true
+  try {
+    const h = await checkRagEngineHealthApi()
+    m6Online.value = h.status === 'ready' || h.status === 'ok' || h.status === 'alive'
+  } catch {
+    m6Online.value = false
+  } finally {
+    checkingHealth.value = false
+  }
+  if (m6Online.value) {
+    await loadKnowledgeBases()
+  } else {
+    knowledgeBases.value = []
+  }
+}
+
+onMounted(() => {
+  void bootstrapM6()
+})
 </script>
 
 <style scoped>
@@ -170,6 +236,12 @@ function handleTestQuery(): void {
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .pipeline-bar {
@@ -207,63 +279,5 @@ function handleTestQuery(): void {
   font-size: 11px;
   color: var(--eaop-text-muted);
   margin-top: 2px;
-}
-
-.upload-placeholder {
-  margin-top: 16px;
-  padding: 16px;
-  border: 1px dashed rgba(56, 189, 248, 0.34);
-  border-radius: 10px;
-  background: rgba(3, 7, 18, 0.42);
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 14px;
-  flex-wrap: wrap;
-}
-
-.upload-placeholder p {
-  margin: 4px 0 0;
-  font-size: 12px;
-  color: var(--eaop-text-secondary);
-}
-
-.rag-split {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 16px;
-}
-
-.form-row-2 {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 12px;
-}
-
-.form-row-3 {
-  display: grid;
-  grid-template-columns: 1fr 1fr 1fr;
-  gap: 12px;
-}
-
-.rag-result-pane {
-  border: 1px solid var(--eaop-border-subtle);
-  border-radius: 10px;
-  background: rgba(3, 7, 18, 0.45);
-  padding: 14px;
-}
-
-.result-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 12px;
-  gap: 8px;
-}
-
-@media (max-width: 980px) {
-  .rag-split {
-    grid-template-columns: 1fr;
-  }
 }
 </style>
