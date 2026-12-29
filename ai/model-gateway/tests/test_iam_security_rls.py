@@ -507,6 +507,7 @@ async def test_live_pg16_five_concurrent_slow_invocations_no_row_lock_blocking()
     import asyncio
     import time
     from decimal import Decimal
+    import httpx
     from cryptography.fernet import Fernet
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
