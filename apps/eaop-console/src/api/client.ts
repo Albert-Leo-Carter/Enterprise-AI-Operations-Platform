@@ -9,6 +9,7 @@ export const AI_API_BASE = import.meta.env.VITE_AI_API_BASE || '/ai-api'
 export const AGENT_API_BASE = import.meta.env.VITE_AGENT_API_BASE || '/agent-api'
 export const ORCH_API_BASE = import.meta.env.VITE_ORCH_API_BASE || '/orch-api'
 export const RAG_API_BASE = import.meta.env.VITE_RAG_API_BASE || '/rag-api'
+export const OBS_API_BASE = import.meta.env.VITE_OBS_API_BASE || '/obs-api'
 
 function createTraceId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -83,6 +84,15 @@ export const orchClient = axios.create({
 
 export const ragClient = axios.create({
   baseURL: RAG_API_BASE,
+  timeout: 60000,
+  headers: {
+    'Content-Type': 'application/json',
+    'X-EAOP-App-Id': 'eaop_console',
+  },
+})
+
+export const obsClient = axios.create({
+  baseURL: OBS_API_BASE,
   timeout: 60000,
   headers: {
     'Content-Type': 'application/json',
@@ -186,6 +196,7 @@ attachGatewayInterceptors(aiGatewayClient)
 attachGatewayInterceptors(agentEngineClient)
 attachGatewayInterceptors(orchClient)
 attachGatewayInterceptors(ragClient)
+attachGatewayInterceptors(obsClient)
 
 export interface ParsedApiError {
   status: number | null
