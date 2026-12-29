@@ -85,7 +85,7 @@ export interface ModelRoutingPolicyContract {
 }
 
 // --- M4 & M5 Agent Engine & Multi-Agent Orchestration Contracts ---
-export type AgentOrchestrationMode = 'SINGLE_REACT' | 'SUPERVISOR' | 'PLANNER_EXECUTOR'
+export type AgentOrchestrationMode = 'SINGLE_REACT' | 'DAG_PIPELINE' | 'SUPERVISOR' | 'PLANNER_EXECUTOR'
 
 export interface AgentDefinitionContract {
   id: string

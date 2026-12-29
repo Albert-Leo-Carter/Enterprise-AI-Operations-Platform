@@ -1,0 +1,34 @@
+services:
+  eaop-orch-api:
+    build:
+      context: ../..
+      dockerfile: ai/orchestration/Dockerfile
+    container_name: eaop-orch-api
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "127.0.0.1:8097:8097"
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      HOST: 0.0.0.0
+      PORT: 8097
+      DATABASE_URL: ${DATABASE_URL}
+      SYNC_DATABASE_URL: ${SYNC_DATABASE_URL}
+      REDIS_URL: ${REDIS_URL:-}
+      REDIS_KEY_PREFIX: ${REDIS_KEY_PREFIX:-eaop:ai:orch:}
+      COORDINATOR_FAIL_CLOSED_ON_REDIS_ERROR: "true"
+      MODEL_GATEWAY_URL: ${MODEL_GATEWAY_URL:-http://eaop-ai-api:8095}
+      AGENT_ENGINE_URL: ${AGENT_ENGINE_URL:-http://eaop-agent-api:8096}
+      IAM_BASE_URL: ${IAM_BASE_URL:-http://eaop-iam-api:8090}
+      IAM_ISSUER: ${IAM_ISSUER:-https://iam.eaop.internal}
+      IAM_APP_CODE: ${IAM_APP_CODE:-eaop_iam}
+      ALLOWED_UPSTREAM_HOSTS: ${ALLOWED_UPSTREAM_HOSTS:-eaop-ai-api,eaop-agent-api,eaop-iam-api}
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 256
