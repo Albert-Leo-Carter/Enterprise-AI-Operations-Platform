@@ -270,6 +270,73 @@ export const OBSERVABILITY_CONTRACTS: readonly ApiContractDescriptor[] = [
   },
 ] as const
 
+export const WORKFLOW_APPROVAL_CONTRACTS: readonly ApiContractDescriptor[] = [
+  {
+    id: 'wf-defs-list',
+    method: 'GET',
+    endpoint: '/wf-api/api/v1/workflows/definitions',
+    summary: '查询版本化 FSM / DAG 流程定义列表（支持 workflow_code 过滤与多租户 FORCE RLS 隔离）',
+    stage: 'LIVE_IAM',
+    required_permission: 'wf:definition:read',
+  },
+  {
+    id: 'wf-defs-create',
+    method: 'POST',
+    endpoint: '/wf-api/api/v1/workflows/definitions',
+    summary: '新建版本化流程定义（DAG 模式静态 Kahn 环路检测，同编码自动递增版本号）',
+    stage: 'LIVE_IAM',
+    required_permission: 'wf:definition:manage',
+  },
+  {
+    id: 'wf-inst-start',
+    method: 'POST',
+    endpoint: '/wf-api/api/v1/workflows/instances',
+    summary: '发起流程实例（自动携带 Idempotency-Key 防重回放，支持 8 态生命周期与 APPROVAL 节点自动挂起联动）',
+    stage: 'LIVE_IAM',
+    required_permission: 'wf:instance:execute',
+  },
+  {
+    id: 'wf-inst-detail',
+    method: 'GET',
+    endpoint: '/wf-api/api/v1/workflows/instances/{instance_id}',
+    summary: '查询实例详情、PG16 Checkpoint 断点快照与 Append-Only 状态迁移事件流水',
+    stage: 'LIVE_IAM',
+    required_permission: 'wf:instance:read',
+  },
+  {
+    id: 'wf-inst-cancel',
+    method: 'POST',
+    endpoint: '/wf-api/api/v1/workflows/instances/{instance_id}/cancel',
+    summary: '终止非终态流程实例并向协调器写入取消信号（终态返回 409 Conflict）',
+    stage: 'LIVE_IAM',
+    required_permission: 'wf:instance:execute',
+  },
+  {
+    id: 'appr-req-list',
+    method: 'GET',
+    endpoint: '/wf-api/api/v1/approvals/requests',
+    summary: '查询集团多级审批单列表（含 Decimal(18,6) 金额与币种、SHA-256 快照摘要、串联/会签级次）',
+    stage: 'LIVE_IAM',
+    required_permission: 'appr:request:read',
+  },
+  {
+    id: 'appr-req-decide',
+    method: 'POST',
+    endpoint: '/wf-api/api/v1/approvals/requests/{request_id}/decisions',
+    summary: '执行审批批准/驳回（强制 SoD 双人异人复核 403 + SHA-256 业务快照防篡改校验 409）',
+    stage: 'LIVE_IAM',
+    required_permission: 'appr:request:decide',
+  },
+  {
+    id: 'appr-req-delegate',
+    method: 'POST',
+    endpoint: '/wf-api/api/v1/approvals/requests/{request_id}/delegate',
+    summary: '合规转审/委托当前待办任务（防自审 SoD 绕过与防越权角色提升校验）',
+    stage: 'LIVE_IAM',
+    required_permission: 'appr:request:delegate',
+  },
+] as const
+
 /**
  * Architectural topology schema preview ONLY for visualizing the LangGraph Monitor UI layout
  * before M5 backend execution streams exist. Explicitly marked `is_schema_preview: true` and

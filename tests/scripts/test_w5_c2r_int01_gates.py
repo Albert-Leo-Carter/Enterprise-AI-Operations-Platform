@@ -76,7 +76,7 @@ def test_w5_con01_console_nginx_regex_and_security_headers() -> None:
     )
     assert m is not None, "Expected unified CON-01 403 regex location block in apps/eaop-console/nginx.conf"
     actual_regex = m.group(1)
-    for prefix in ("iam", "ai", "agent", "orch", "rag", "obs"):
+    for prefix in ("iam", "ai", "agent", "orch", "rag", "obs", "wf"):
         assert prefix in actual_regex, f"CON-01 regex missing '{prefix}-api' prefix: {actual_regex}"
     pat = re.compile(actual_regex)
     for blocked in (
@@ -98,6 +98,9 @@ def test_w5_con01_console_nginx_regex_and_security_headers() -> None:
         "/rag-api/internal",
         "/obs-api/internal",
         "/obs-api/metrics",
+        "/wf-api/internal",
+        "/wf-api/metrics",
+        "/wf-api/api/v1/internal",
     ):
         assert pat.search(blocked), f"CON-01 regex must block {blocked}"
     for allowed in (
@@ -108,6 +111,9 @@ def test_w5_con01_console_nginx_regex_and_security_headers() -> None:
         "/orch-api/api/v1/workflows",
         "/rag-api/api/v1/knowledge-bases",
         "/obs-api/api/v1/overview",
+        "/wf-api/health/ready",
+        "/wf-api/api/v1/workflows/instances",
+        "/wf-api/api/v1/approvals/requests",
     ):
         assert not pat.search(allowed), f"CON-01 regex must NOT block {allowed}"
 
