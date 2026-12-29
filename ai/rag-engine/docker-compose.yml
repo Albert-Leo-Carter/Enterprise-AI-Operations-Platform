@@ -1,0 +1,23 @@
+services:
+  eaop-rag-memory-api:
+    build:
+      context: ../..
+      dockerfile: ai/rag-engine/Dockerfile
+    container_name: eaop-rag-memory-api
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "127.0.0.1:8098:8098"
+    env_file:
+      - .env
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8098/health/ready', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
