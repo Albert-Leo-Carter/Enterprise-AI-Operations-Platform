@@ -50,8 +50,11 @@ jobs:
           docker run -d --name eaop-w5-ci-pg-src -e POSTGRES_PASSWORD=ci_pg_src_pwd postgres:16-bookworm
           docker run -d --name eaop-w5-ci-pg-dst -e POSTGRES_PASSWORD=ci_pg_dst_pwd postgres:16-bookworm
           for c in eaop-w5-ci-pg-src eaop-w5-ci-pg-dst; do
-            for i in $(seq 1 30); do
-              docker exec "$c" pg_isready -U postgres >/dev/null 2>&1 && break
+            for i in $(seq 1 45); do
+              if docker exec "$c" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1 \
+                 && docker exec "$c" sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -h 127.0.0.1 -U postgres -d postgres -c "SELECT 1"' >/dev/null 2>&1; then
+                break
+              fi
               sleep 1
             done
           done
