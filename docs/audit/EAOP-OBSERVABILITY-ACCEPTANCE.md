@@ -36,7 +36,7 @@
   1. `observability-unit-and-security`：Alembic 往返 + 全量单测；
   2. `observability-live-pg16-redis7`：真实 `postgres:16-bookworm`（`NOBYPASSRLS` + **M3+M4+M5+M6+M7 五链同库共存** + FORCE RLS + HQ 只读 RLS + Append-Only）+ `redis:7-alpine`（`eaop:ai:obs:` 前缀与 Fail-Closed）；
   3. `observability-docker-build-check`：非 root Dockerfile 构建检查。
-- 远端 CI 实测状态：*待推送 `origin/feature/ai-observability` 后确认并回填实测结论。*
+- 远端 CI 实测状态：**已触发待确认（`TRIGGERED / PENDING CONFIRMATION`）** — 已推送 `origin/feature/ai-observability`（`ace379f`）触发 `.github/workflows/ci-observability.yml`；因本机未安装 `gh` CLI 且匿名访问 GitHub Actions API 返回 `HTTP 403`，请在 GitHub Actions 页面确认全部 3 个 Job 实测绿灯状态。
 
 ---
 
