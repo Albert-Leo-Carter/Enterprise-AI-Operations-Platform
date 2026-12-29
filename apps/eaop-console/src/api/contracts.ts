@@ -438,6 +438,65 @@ export const LANGGRAPH_ARCHITECTURE_SCHEMA_PREVIEW: OrchestrationGraphContract =
   ],
 }
 
+export const DATA_PLATFORM_CONTRACTS: readonly ApiContractDescriptor[] = [
+  {
+    id: 'data-health',
+    method: 'GET',
+    endpoint: '/data-api/health/ready',
+    summary: '探查企业统一数据平台 PG16 (eaop_data) 与 Redis (eaop:data:) 就绪状态',
+    stage: 'LIVE_IAM',
+    required_permission: '公开探针（Nginx 拦截 /metrics 与 /internal）',
+  },
+  {
+    id: 'data-connectors',
+    method: 'POST',
+    endpoint: '/data-api/api/v1/data/integrations/connectors',
+    summary: '登记 SFTP/HTTP/DB 连接器（SSRF 阻断 + SFTP Host Key 指纹强校验 + MultiFernet 凭证加密）',
+    stage: 'LIVE_IAM',
+    required_permission: 'data:integration:manage',
+  },
+  {
+    id: 'data-sync',
+    method: 'POST',
+    endpoint: '/data-api/api/v1/data/integrations/connectors/{id}/sync',
+    summary: '触发确定性幂等数据同步任务（SHA-256 校验和 + 短事务外呼隔离）',
+    stage: 'LIVE_IAM',
+    required_permission: 'data:integration:execute',
+  },
+  {
+    id: 'data-metadata',
+    method: 'GET',
+    endpoint: '/data-api/api/v1/data/metadata/assets',
+    summary: '检索库/Schema/表/字段目录、PII 敏感分级标签与版本变更快照',
+    stage: 'LIVE_IAM',
+    required_permission: 'data:metadata:read',
+  },
+  {
+    id: 'data-governance',
+    method: 'POST',
+    endpoint: '/data-api/api/v1/data/governance/share-policies/evaluate',
+    summary: '跨租户共享访问评估（ALLOW/DENY + 字段白名单 + 有效期）与不可变治理审计流水',
+    stage: 'LIVE_IAM',
+    required_permission: 'data:governance:read',
+  },
+  {
+    id: 'data-quality',
+    method: 'POST',
+    endpoint: '/data-api/api/v1/data/quality/evaluate',
+    summary: '执行 5 类数据质量规则（含 Decimal(18,6) 精度校验）与 DuckDB 实时探查评分',
+    stage: 'LIVE_IAM',
+    required_permission: 'data:quality:execute',
+  },
+  {
+    id: 'data-lineage',
+    method: 'POST',
+    endpoint: '/data-api/api/v1/data/lineage/edges',
+    summary: '登记表/字段级血缘 DAG（严格防环 409 DATA_LINEAGE_CYCLE_DETECTED）与上下游溯源/影响面分析',
+    stage: 'LIVE_IAM',
+    required_permission: 'data:lineage:manage',
+  },
+] as const
+
 const LAST_VISIT_STORAGE_KEY = 'eaop_console_app_last_visit'
 
 export function recordLocalAppVisit(tenantCode: string, appCode: string): string {
