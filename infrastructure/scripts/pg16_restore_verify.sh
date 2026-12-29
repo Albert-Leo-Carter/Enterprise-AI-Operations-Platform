@@ -342,7 +342,7 @@ for cur_dump in "${DUMP_LIST[@]}"; do
   fi
 
   TOC_OUTPUT=""
-  if [ "$VERIFY_ONLY" = "1" ] && command -v pg_restore >/dev/null 2>&1; then
+  if [ "$VERIFY_ONLY" = "1" ] && [ "${EAOP_DISABLE_HOST_PG_RESTORE:-0}" != "1" ] && command -v pg_restore >/dev/null 2>&1; then
     if ! TOC_OUTPUT="$(pg_restore --list "$cur_dump" 2>&1)"; then
       echo "ERROR: pg_restore --list failed on '$(basename "$cur_dump")': $TOC_OUTPUT" >&2
       write_report "FAILED_TOC" 21 true true true 0 "unknown" false

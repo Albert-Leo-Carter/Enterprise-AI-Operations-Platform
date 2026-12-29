@@ -780,9 +780,13 @@ def test_16_verify_only_offline_docker_fallback_without_host_pg_restore(tmp_path
     assert r_ok.returncode == 0
     bdir = _extract_backup_dir(r_ok.stdout)
 
-    # Remove host pg_restore shim to simulate CentOS host without bare PostgreSQL client packages
+    # Remove host pg_restore shim & disable host pg_restore lookup (e.g. ubuntu-latest runners) to simulate bare host
     (mock.mock_bin / "pg_restore").unlink()
-    r_vo = mock.run_script(RESTORE_SCRIPT, ["--backup-dir", _to_posix(bdir), "--verify-only"])
+    r_vo = mock.run_script(
+        RESTORE_SCRIPT,
+        ["--backup-dir", _to_posix(bdir), "--verify-only"],
+        extra_env={"EAOP_DISABLE_HOST_PG_RESTORE": "1"},
+    )
     assert r_vo.returncode == 0, r_vo.stderr
     assert "RESTORE_VERIFY_ONLY=PASS" in r_vo.stdout
     report = json.loads((bdir / "restore_verify_report.json").read_text(encoding="utf-8"))
