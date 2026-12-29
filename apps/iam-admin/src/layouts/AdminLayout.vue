@@ -1,6 +1,6 @@
 <template>
   <el-container class="admin-shell">
-    <el-aside width="236px" class="admin-sidebar">
+    <el-aside v-if="!isMobile" width="236px" class="admin-sidebar">
       <div class="brand">
         <div class="brand-logo">EA</div>
         <div>
@@ -36,9 +36,66 @@
       </div>
     </el-aside>
 
+    <!-- 窄屏（<=768px，如 390px 移动端）抽屉导航 -->
+    <el-drawer
+      v-if="isMobile"
+      v-model="mobileNavOpen"
+      direction="ltr"
+      size="240px"
+      :with-header="false"
+      class="mobile-nav-drawer"
+    >
+      <div class="admin-sidebar mobile-sidebar-inner">
+        <div class="brand">
+          <div class="brand-logo">EA</div>
+          <div>
+            <div class="brand-title">EAOP 集团 IAM</div>
+            <div class="brand-sub">统一身份认证与权限中心</div>
+          </div>
+        </div>
+
+        <el-menu
+          :default-active="route.path"
+          router
+          background-color="#0f172a"
+          text-color="#cbd5e1"
+          active-text-color="#ffffff"
+          class="sidebar-menu"
+          @select="mobileNavOpen = false"
+        >
+          <el-menu-item
+            v-for="item in visibleMenus"
+            :key="item.path"
+            :index="item.path"
+          >
+            <el-icon><component :is="item.icon" /></el-icon>
+            <span>{{ item.label }}</span>
+          </el-menu-item>
+        </el-menu>
+
+        <div class="sidebar-footer">
+          <div class="tenant-pill">
+            <span class="tenant-pill-name">{{ auth.profile?.tenant_name || '—' }}</span>
+            <el-tag size="small" :type="tenantTypeMeta.tag" effect="dark">{{ tenantTypeMeta.label }}</el-tag>
+          </div>
+          <div class="tenant-pill-code">代码：{{ auth.profile?.tenant_code }} · RS256 / PG16 RLS</div>
+        </div>
+      </div>
+    </el-drawer>
+
     <el-container class="admin-main-wrap">
       <el-header height="60px" class="admin-topbar">
         <div class="topbar-left">
+          <el-button
+            v-if="isMobile"
+            circle
+            size="small"
+            class="mobile-nav-trigger"
+            title="打开导航菜单"
+            @click="mobileNavOpen = true"
+          >
+            <el-icon><Menu /></el-icon>
+          </el-button>
           <div class="context-chip">
             <span class="chip-label">当前租户</span>
             <template v-if="auth.canSwitchTenant">
@@ -65,9 +122,9 @@
             </template>
           </div>
 
-          <el-divider direction="vertical" />
+          <el-divider v-if="!isMobile" direction="vertical" />
 
-          <div class="context-chip">
+          <div v-if="!isMobile" class="context-chip">
             <span class="chip-label">所属组织</span>
             <span>{{ auth.primaryOrgName }}</span>
           </div>
@@ -170,7 +227,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useAuthStore } from '@/stores/auth'
@@ -189,6 +246,16 @@ const profileDialog = ref(false)
 const loadingNotices = ref(false)
 const pendingChanges = ref<PersonnelChangeSummary[]>([])
 const recentAlerts = ref<LoginLogSummary[]>([])
+const isMobile = ref(typeof window !== 'undefined' ? window.innerWidth <= 768 : false)
+const mobileNavOpen = ref(false)
+
+function updateViewportMode() {
+  if (typeof window === 'undefined') return
+  isMobile.value = window.innerWidth <= 768
+  if (!isMobile.value) {
+    mobileNavOpen.value = false
+  }
+}
 
 interface MenuItem {
   path: string
@@ -219,9 +286,7 @@ const visibleMenus = computed(() =>
   ALL_MENUS.filter((m) => !m.anyPerms || auth.hasAnyPermission(m.anyPerms))
 )
 
-const switchableTenants = computed(() =>
-  (auth.profile?.available_tenants ?? []).filter((t) => t.can_switch)
-)
+const switchableTenants = computed(() => auth.switchableTenants)
 
 const tenantTypeMeta = computed(() => {
   const t = auth.profile?.tenant_type || 'SUBSIDIARY'
@@ -308,7 +373,17 @@ async function handleUserCommand(cmd: string) {
 }
 
 onMounted(() => {
+  updateViewportMode()
+  if (typeof window !== 'undefined') {
+    window.addEventListener('resize', updateViewportMode)
+  }
   loadNoticeSummary()
+})
+
+onBeforeUnmount(() => {
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('resize', updateViewportMode)
+  }
 })
 </script>
 
@@ -514,5 +589,34 @@ onMounted(() => {
 .notice-desc {
   font-size: 12px;
   color: var(--eaop-text-muted);
+}
+
+.mobile-sidebar-inner {
+  height: 100%;
+}
+
+:deep(.mobile-nav-drawer .el-drawer__body) {
+  padding: 0;
+  background: var(--eaop-sidebar-bg);
+}
+
+@media (max-width: 768px) {
+  .admin-topbar {
+    padding: 0 12px;
+  }
+
+  .topbar-left,
+  .topbar-right {
+    gap: 8px;
+  }
+
+  .chip-label,
+  .user-meta {
+    display: none;
+  }
+
+  .admin-content {
+    padding: 12px;
+  }
 }
 </style>

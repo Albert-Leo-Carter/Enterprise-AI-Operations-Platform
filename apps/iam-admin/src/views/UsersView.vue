@@ -264,7 +264,6 @@
               clearable
               placeholder="长期有效"
               format="YYYY-MM-DD HH:mm:ss"
-              value-format="YYYY-MM-DDTHH:mm:ss[Z]"
               style="width: 100%"
             />
           </template>

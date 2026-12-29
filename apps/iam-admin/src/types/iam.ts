@@ -12,6 +12,10 @@ export interface PaginatedData<T> {
   page_size: number
 }
 
+export interface UserListPage extends PaginatedData<UserSummary> {
+  active_total?: number
+}
+
 export interface UserOrgBindingSummary {
   org_unit_id: string
   org_code: string

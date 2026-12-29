@@ -105,7 +105,7 @@ describe('IAM-UI-01 roleBindings pure helpers', () => {
         role_code: 'FINANCE_APPROVER',
         org_unit_id: 'org-fin-east',
         data_scope: 'ORG_ONLY',
-        expires_at: '2027-01-15T12:00:00Z',
+        expires_at: '2027-01-15T12:00:00.000Z',
       },
       {
         role_code: 'OPS_VIEWER',
@@ -267,8 +267,9 @@ describe('IAM-UI-01 UsersView component metadata fidelity', () => {
       role_code: 'FINANCE_APPROVER',
       org_unit_id: 'org-fin-east',
       data_scope: 'ORG_ONLY',
-      expires_at: '2027-01-15T12:00:00Z',
     })
+    expect(vm.editableRoleBindings[0].expires_at).toBeInstanceOf(Date)
+    expect((vm.editableRoleBindings[0].expires_at as unknown as Date).toISOString()).toBe('2027-01-15T12:00:00.000Z')
     expect(vm.editableRoleBindings[1]).toMatchObject({
       role_code: 'OPS_VIEWER',
       org_unit_id: null,
@@ -291,7 +292,7 @@ describe('IAM-UI-01 UsersView component metadata fidelity', () => {
         role_code: 'FINANCE_APPROVER',
         org_unit_id: 'org-fin-east',
         data_scope: 'ORG_ONLY',
-        expires_at: '2027-01-15T12:00:00Z',
+        expires_at: '2027-01-15T12:00:00.000Z',
       },
       {
         role_code: 'OPS_VIEWER',

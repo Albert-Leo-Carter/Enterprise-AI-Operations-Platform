@@ -436,11 +436,57 @@ async def review_personnel_change_request(
         return await _build_pcr_summary(session, req)
 
     # --- APPROVE: Single-transaction atomic cross-tenant permission handover ---
-    target_user = await session.scalar(
-        select(IAMUser).where(IAMUser.id == req.target_user_id, IAMUser.status == "ACTIVE")
+    target_user_stmt = (
+        select(IAMUser)
+        .where(IAMUser.id == req.target_user_id)
+        .execution_options(populate_existing=True)
     )
+    if is_pg:
+        target_user_stmt = target_user_stmt.with_for_update()
+    target_user = await session.scalar(target_user_stmt)
     if not target_user:
-        raise NotFoundError("Target user is no longer active")
+        raise NotFoundError("Target user not found")
+    if target_user.status != "ACTIVE":
+        raise ConflictError(f"Target user is no longer active (status={target_user.status}); stale request rejected")
+
+    # IAM01: Acquire row lock and re-read source & target membership states before any mutation.
+    # Reject stale requests (409) instead of resurrecting SUSPENDED/REMOVED members to ACTIVE.
+    await apply_async_rls_context(session, req.source_tenant_id, allow_switch=True)
+    src_mem_stmt = (
+        select(IAMTenantMembership)
+        .where(
+            IAMTenantMembership.tenant_id == req.source_tenant_id,
+            IAMTenantMembership.user_id == target_user.id,
+        )
+        .execution_options(populate_existing=True)
+    )
+    if is_pg:
+        src_mem_stmt = src_mem_stmt.with_for_update()
+    locked_src_mem = await session.scalar(src_mem_stmt)
+    if not locked_src_mem or locked_src_mem.status in ("SUSPENDED", "REMOVED") or locked_src_mem.status != "ACTIVE":
+        raise ConflictError(
+            "Source tenant membership is suspended or removed; cannot approve stale personnel change request"
+        )
+
+    locked_tgt_mem: IAMTenantMembership | None = locked_src_mem
+    if req.target_tenant_id != req.source_tenant_id:
+        await apply_async_rls_context(session, req.target_tenant_id, allow_switch=True)
+        tgt_mem_stmt = (
+            select(IAMTenantMembership)
+            .where(
+                IAMTenantMembership.tenant_id == req.target_tenant_id,
+                IAMTenantMembership.user_id == target_user.id,
+            )
+            .execution_options(populate_existing=True)
+        )
+        if is_pg:
+            tgt_mem_stmt = tgt_mem_stmt.with_for_update()
+        locked_tgt_mem = await session.scalar(tgt_mem_stmt)
+        if locked_tgt_mem is not None and locked_tgt_mem.status in ("SUSPENDED", "REMOVED"):
+            raise ConflictError(
+                f"Target tenant membership is already {locked_tgt_mem.status}; "
+                "cannot resurrect via personnel change request"
+            )
 
     final_role_codes = sorted(
         set(
@@ -542,12 +588,7 @@ async def review_personnel_change_request(
 
     # 2. Grant target tenant membership, org placement & target roles
     await apply_async_rls_context(session, req.target_tenant_id, allow_switch=True)
-    tgt_mem = await session.scalar(
-        select(IAMTenantMembership).where(
-            IAMTenantMembership.tenant_id == req.target_tenant_id,
-            IAMTenantMembership.user_id == target_user.id,
-        )
-    )
+    tgt_mem = locked_tgt_mem
     if not tgt_mem:
         tgt_mem = IAMTenantMembership(
             tenant_id=req.target_tenant_id,
@@ -577,46 +618,54 @@ async def review_personnel_change_request(
                 org_scope_key="*",
                 data_scope="ALL_TENANT",
                 granted_by=ctx.user_id,
+                grant_source="PERSONNEL_CHANGE",
             )
         )
 
-    # Resolve target org unit (explicit or target tenant's root active org)
+    # IAM02: For same-tenant ROLE_CHANGE_REQUEST without explicit target_org_unit_id,
+    # skip org reconstruction so primary org, concurrent orgs, and position titles remain intact.
+    preserve_existing_orgs = (
+        req.change_type == "ROLE_CHANGE_REQUEST"
+        and req.source_tenant_id == req.target_tenant_id
+        and final_org_id is None
+    )
     assigned_org_id = final_org_id
-    if assigned_org_id is None:
-        root_org = await session.scalar(
-            select(IAMOrgUnit)
-            .where(IAMOrgUnit.tenant_id == req.target_tenant_id, IAMOrgUnit.status == "ACTIVE")
-            .order_by(IAMOrgUnit.depth.asc(), IAMOrgUnit.sort_order.asc())
-        )
-        if root_org:
-            assigned_org_id = root_org.id
-    else:
-        check_org = await session.scalar(
-            select(IAMOrgUnit).where(
-                IAMOrgUnit.tenant_id == req.target_tenant_id,
-                IAMOrgUnit.id == assigned_org_id,
-                IAMOrgUnit.status == "ACTIVE",
+    if not preserve_existing_orgs:
+        if assigned_org_id is None:
+            root_org = await session.scalar(
+                select(IAMOrgUnit)
+                .where(IAMOrgUnit.tenant_id == req.target_tenant_id, IAMOrgUnit.status == "ACTIVE")
+                .order_by(IAMOrgUnit.depth.asc(), IAMOrgUnit.sort_order.asc())
             )
-        )
-        if not check_org:
-            raise ValidationError("Override target_org_unit_id does not exist in target tenant")
+            if root_org:
+                assigned_org_id = root_org.id
+        else:
+            check_org = await session.scalar(
+                select(IAMOrgUnit).where(
+                    IAMOrgUnit.tenant_id == req.target_tenant_id,
+                    IAMOrgUnit.id == assigned_org_id,
+                    IAMOrgUnit.status == "ACTIVE",
+                )
+            )
+            if not check_org:
+                raise ValidationError("Override target_org_unit_id does not exist in target tenant")
 
-    if assigned_org_id is not None:
-        await session.execute(
-            delete(IAMUserOrgUnit).where(
-                IAMUserOrgUnit.tenant_id == req.target_tenant_id,
-                IAMUserOrgUnit.user_id == target_user.id,
+        if assigned_org_id is not None:
+            await session.execute(
+                delete(IAMUserOrgUnit).where(
+                    IAMUserOrgUnit.tenant_id == req.target_tenant_id,
+                    IAMUserOrgUnit.user_id == target_user.id,
+                )
             )
-        )
-        session.add(
-            IAMUserOrgUnit(
-                tenant_id=req.target_tenant_id,
-                user_id=target_user.id,
-                org_unit_id=assigned_org_id,
-                is_primary=True,
-                position_title=None,
+            session.add(
+                IAMUserOrgUnit(
+                    tenant_id=req.target_tenant_id,
+                    user_id=target_user.id,
+                    org_unit_id=assigned_org_id,
+                    is_primary=True,
+                    position_title=None,
+                )
             )
-        )
 
     # Update home_tenant_id when relocating
     if req.change_type != "ROLE_CHANGE_REQUEST" and req.revoke_source_membership:
