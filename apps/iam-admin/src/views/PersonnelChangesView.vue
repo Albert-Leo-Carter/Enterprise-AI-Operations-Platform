@@ -206,19 +206,40 @@
           style="margin-bottom: 14px"
         />
 
+        <el-alert
+          v-if="submitForm.change_type === 'ROLE_CHANGE_REQUEST'"
+          title="同租户角色变更未指定目标组织时，后端将完整保留该员工原有的主部门、兼任部门与岗位信息，仅更新业务角色。"
+          type="info"
+          show-icon
+          :closable="false"
+          style="margin-bottom: 14px"
+        />
+
         <el-form-item label="目标人员" prop="target_user_id">
           <el-select
             v-model="submitForm.target_user_id"
             filterable
-            placeholder="选择当前租户下的员工"
+            remote
+            reserve-keyword
+            :remote-method="handleUserSearch"
+            :loading="searchingUsers"
+            placeholder="输入姓名、邮箱或工号远程检索员工（支持超过 100 人分页）"
             style="width: 100%"
+            @change="handleSelectTargetUser"
           >
             <el-option
-              v-for="u in tenantUsers"
+              v-for="u in selectableUsers"
               :key="u.id"
               :label="`${u.display_name} (${u.email})`"
               :value="u.id"
             />
+            <template v-if="hasMoreUsers" #footer>
+              <div style="text-align: center; padding: 4px 0">
+                <el-button link type="primary" size="small" :loading="searchingUsers" @click="loadMoreUsers">
+                  加载更多员工（已加载 {{ tenantUsers.length }} / {{ userSearchTotal }}）
+                </el-button>
+              </div>
+            </template>
           </el-select>
         </el-form-item>
 
@@ -444,8 +465,64 @@ const loading = ref(false)
 const loadError = ref('')
 const requests = ref<PersonnelChangeSummary[]>([])
 const tenantUsers = ref<UserSummary[]>([])
+const selectedUserCache = ref<UserSummary | null>(null)
+const searchingUsers = ref(false)
+const userSearchKeyword = ref('')
+const userSearchPage = ref(1)
+const userSearchTotal = ref(0)
+const USER_SEARCH_PAGE_SIZE = 20
+let userSearchSeq = 0
 const roles = ref<RoleSummary[]>([])
 const subsidiaries = ref<SubsidiaryOverviewItem[]>([])
+
+const hasMoreUsers = computed(() => tenantUsers.value.length < userSearchTotal.value)
+const selectableUsers = computed(() => {
+  if (!selectedUserCache.value) return tenantUsers.value
+  const exists = tenantUsers.value.some((u) => u.id === selectedUserCache.value?.id)
+  return exists ? tenantUsers.value : [selectedUserCache.value, ...tenantUsers.value]
+})
+
+function handleSelectTargetUser(userId: string) {
+  const found = selectableUsers.value.find((u) => u.id === userId)
+  selectedUserCache.value = found || null
+}
+
+async function fetchRemoteUsers(keyword: string, page: number, append: boolean) {
+  if (!auth.hasPermission('iam:user:read')) return
+  const seq = ++userSearchSeq
+  searchingUsers.value = true
+  try {
+    const trimmed = keyword.trim()
+    const res = await listUsersApi({
+      keyword: trimmed || undefined,
+      page,
+      page_size: USER_SEARCH_PAGE_SIZE,
+    })
+    if (seq !== userSearchSeq) return
+    userSearchKeyword.value = trimmed
+    userSearchPage.value = res.page
+    userSearchTotal.value = res.total
+    if (append) {
+      const seen = new Set(tenantUsers.value.map((u) => u.id))
+      tenantUsers.value = [...tenantUsers.value, ...res.items.filter((u) => !seen.has(u.id))]
+    } else {
+      tenantUsers.value = res.items
+    }
+  } finally {
+    if (seq === userSearchSeq) {
+      searchingUsers.value = false
+    }
+  }
+}
+
+async function handleUserSearch(query: string) {
+  await fetchRemoteUsers(query || '', 1, false)
+}
+
+async function loadMoreUsers() {
+  if (searchingUsers.value || !hasMoreUsers.value) return
+  await fetchRemoteUsers(userSearchKeyword.value, userSearchPage.value + 1, true)
+}
 
 const statusFilter = ref('')
 const typeFilter = ref('')
@@ -576,10 +653,12 @@ function handleChangeTypeSwitch(val: PersonnelChangeType) {
 function openSubmitDialog() {
   submitForm.change_type = auth.isGroupHQ ? 'DEMOTE_OR_PARACHUTE_TO_SUBSIDIARY' : 'PROMOTE_TO_HQ'
   submitForm.target_user_id = ''
+  selectedUserCache.value = null
   submitForm.target_role_codes = []
   submitForm.reason = ''
   handleChangeTypeSwitch(submitForm.change_type)
   submitDialogVisible.value = true
+  void fetchRemoteUsers('', 1, false)
 }
 
 async function handleSubmit() {
@@ -667,11 +746,7 @@ async function loadAll() {
   await loadRequests()
   const tasks: Promise<unknown>[] = []
   if (auth.hasPermission('iam:user:read')) {
-    tasks.push(
-      listUsersApi({ page: 1, page_size: 100 }).then((res) => {
-        tenantUsers.value = res.items
-      })
-    )
+    tasks.push(fetchRemoteUsers('', 1, false))
   }
   if (auth.hasPermission('iam:role:read')) {
     tasks.push(

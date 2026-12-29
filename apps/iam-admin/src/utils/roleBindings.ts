@@ -9,8 +9,12 @@ export interface RoleBindingPayload {
   expires_at: string | null
 }
 
-export interface EditableRoleBinding extends RoleBindingPayload {
+export interface EditableRoleBinding {
   _key: string
+  role_code: string
+  org_unit_id: string | null
+  data_scope: DataScopeCode
+  expires_at: Date | string | null
 }
 
 export interface RoleBindingChangeEntry {
@@ -60,13 +64,54 @@ export function normalizeDataScope(raw: string | null | undefined): DataScopeCod
   return 'ALL_TENANT'
 }
 
+const LOCAL_DATETIME_RE =
+  /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?$/
+
+/**
+ * Parse a backend UTC ISO string, local datetime string, or Date into a local Date instance
+ * suitable for Element Plus `<el-date-picker>` echo without timezone drift.
+ */
+export function parseExpiryToLocalDate(value: Date | string | null | undefined): Date | null {
+  if (value === null || value === undefined || value === '') return null
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : new Date(value.getTime())
+  }
+  const trimmed = value.trim()
+  if (!trimmed) return null
+  const localMatch = LOCAL_DATETIME_RE.exec(trimmed)
+  if (localMatch) {
+    const [, y, mo, d, h, mi, s = '0', ms = '0'] = localMatch
+    const parsed = new Date(
+      Number(y),
+      Number(mo) - 1,
+      Number(d),
+      Number(h),
+      Number(mi),
+      Number(s),
+      Number(ms.padEnd(3, '0'))
+    )
+    return Number.isNaN(parsed.getTime()) ? null : parsed
+  }
+  const parsed = new Date(trimmed)
+  return Number.isNaN(parsed.getTime()) ? null : parsed
+}
+
+/**
+ * Convert an editable expiry value (local Date or string) into a single canonical UTC ISO string
+ * via `toISOString()` right before API submission.
+ */
+export function serializeExpiryToUtcIso(value: Date | string | null | undefined): string | null {
+  const dt = parseExpiryToLocalDate(value)
+  return dt ? dt.toISOString() : null
+}
+
 export function toEditableRoleBindings(bindings: UserRoleBindingSummary[]): EditableRoleBinding[] {
   return bindings.map((b, idx) => ({
     _key: `rb_${idx}_${b.role_code}_${b.org_unit_id ?? 'global'}`,
     role_code: b.role_code,
     org_unit_id: b.org_unit_id ?? null,
     data_scope: normalizeDataScope(b.data_scope),
-    expires_at: b.expires_at ?? null,
+    expires_at: parseExpiryToLocalDate(b.expires_at),
   }))
 }
 
@@ -102,14 +147,13 @@ export function buildRoleBindingsPayload(rows: EditableRoleBinding[]): RoleBindi
     role_code: r.role_code.trim().toUpperCase(),
     org_unit_id: r.org_unit_id && r.org_unit_id.trim() ? r.org_unit_id.trim() : null,
     data_scope: normalizeDataScope(r.data_scope),
-    expires_at: r.expires_at && r.expires_at.trim() ? r.expires_at.trim() : null,
+    expires_at: serializeExpiryToUtcIso(r.expires_at),
   }))
 }
 
-function normalizeExpiryEpoch(iso: string | null | undefined): number | null {
-  if (!iso) return null
-  const ms = Date.parse(iso)
-  return Number.isNaN(ms) ? null : ms
+function normalizeExpiryEpoch(val: Date | string | null | undefined): number | null {
+  const dt = parseExpiryToLocalDate(val)
+  return dt ? dt.getTime() : null
 }
 
 function sameExpiry(a: string | null | undefined, b: string | null | undefined): boolean {

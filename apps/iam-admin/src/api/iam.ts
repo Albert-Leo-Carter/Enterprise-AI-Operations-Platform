@@ -17,6 +17,7 @@ import type {
   SubsidiaryOverviewItem,
   TenantSummary,
   TokenPairResponse,
+  UserListPage,
   UserSummary,
 } from '@/types/iam'
 
@@ -192,8 +193,8 @@ export async function listUsersApi(params?: {
   org_unit_id?: string
   page?: number
   page_size?: number
-}): Promise<PaginatedData<UserSummary>> {
-  const { data } = await httpClient.get<ApiResponse<PaginatedData<UserSummary>>>('/api/v1/users', { params })
+}): Promise<UserListPage> {
+  const { data } = await httpClient.get<ApiResponse<UserListPage>>('/api/v1/users', { params })
   return data.data
 }
 

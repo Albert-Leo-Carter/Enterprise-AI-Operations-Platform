@@ -19,9 +19,10 @@ export const useAuthStore = defineStore('iam-auth', () => {
   const isPlatform = computed(() => profile.value?.tenant_type === 'PLATFORM')
   const isGroupHQ = computed(() => profile.value?.tenant_type === 'GROUP_HQ')
   const isSupervisory = computed(() => Boolean(profile.value?.is_hq_supervisory_session))
-  const canSwitchTenant = computed(
-    () => (profile.value?.available_tenants ?? []).filter((t) => t.can_switch).length > 1
+  const switchableTenants = computed(() =>
+    (profile.value?.available_tenants ?? []).filter((t) => t.can_switch)
   )
+  const canSwitchTenant = computed(() => switchableTenants.value.length > 1)
   const primaryOrgName = computed(() => {
     const orgs = profile.value?.orgs ?? []
     const primary = orgs.find((o) => o.is_primary) || orgs[0]
@@ -111,10 +112,12 @@ export const useAuthStore = defineStore('iam-auth', () => {
     isPlatform,
     isGroupHQ,
     isSupervisory,
+    switchableTenants,
     canSwitchTenant,
     primaryOrgName,
     hasPermission,
     hasAnyPermission,
+    applyTokenPair,
     login,
     hydrate,
     refreshProfile,

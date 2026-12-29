@@ -63,6 +63,7 @@ class IAMUserRole(Base, TenantScopedMixin):
     )  # ALL_TENANT | ORG_AND_CHILDREN | ORG_ONLY | SELF_ONLY
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     granted_by: Mapped[UUID | None] = mapped_column(Uuid, nullable=True)
+    grant_source: Mapped[str] = mapped_column(String(32), nullable=False, default="MANUAL", server_default="MANUAL")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
 

@@ -8,20 +8,21 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_tenant_db, require_perm
 from app.core.rls import IdentityContext
 from app.domains import auth_service
-from app.schemas.common import ApiResponse, PaginatedData
+from app.schemas.common import ApiResponse
 from app.schemas.iam import (
     CreateUserRequest,
     ReplaceUserOrgsRequest,
     ReplaceUserRolesRequest,
     ResetPasswordRequest,
     UpdateUserRequest,
+    UserListPage,
     UserSummary,
 )
 
 router = APIRouter(prefix="/users", tags=["Tenant Users"])
 
 
-@router.get("", response_model=ApiResponse[PaginatedData[UserSummary]])
+@router.get("", response_model=ApiResponse[UserListPage])
 async def list_users_endpoint(
     request: Request,
     keyword: str | None = Query(default=None),
@@ -30,7 +31,7 @@ async def list_users_endpoint(
     page_size: int = Query(default=20, ge=1, le=100),
     ctx: IdentityContext = Depends(require_perm("iam:user:read")),
     session: AsyncSession = Depends(get_tenant_db),
-) -> ApiResponse[PaginatedData[UserSummary]]:
+) -> ApiResponse[UserListPage]:
     data = await auth_service.list_tenant_users(
         session,
         tenant_id=ctx.tenant_id,

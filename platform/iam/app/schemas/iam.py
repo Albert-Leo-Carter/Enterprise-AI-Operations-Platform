@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
+from app.schemas.common import PaginatedData
 from pydantic import BaseModel, Field
 
 
@@ -290,6 +291,10 @@ class UserSummary(BaseModel):
     role_bindings: list[UserRoleBindingSummary] = Field(default_factory=list)
     last_login_at: datetime | None = None
     created_at: datetime
+
+
+class UserListPage(PaginatedData[UserSummary]):
+    active_total: int = 0
 
 
 # --- RBAC & SoD ---
