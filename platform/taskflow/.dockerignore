@@ -1,0 +1,6 @@
+.git
+.env
+*.log
+*.out
+coverage.txt
+bin/

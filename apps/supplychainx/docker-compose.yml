@@ -1,0 +1,53 @@
+# Independent deployment for EAOP Phase 4 SupplyChainX (Backend :8101 + Non-Root Frontend :8102 -> 8080).
+# Reuses external `eaop_iam_net` and converges trusted proxy IPs via `${TRUSTED_PROXY_IPS}`.
+
+name: eaop-supplychainx
+
+services:
+  eaop-supplychainx-api:
+    build:
+      context: ../..
+      dockerfile: apps/supplychainx/backend/Dockerfile
+    container_name: eaop-supplychainx-api
+    restart: unless-stopped
+    env_file:
+      - ./backend/.env
+    environment:
+      PORT: "8101"
+      TRUSTED_PROXY_IPS: "${TRUSTED_PROXY_IPS:-127.0.0.1/32,172.16.0.0/12}"
+    ports:
+      - "${SCX_API_BIND_HOST:-127.0.0.1}:${SCX_API_PORT:-8101}:8101"
+    networks:
+      - eaop_iam_net
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8101/health/live', timeout=3)\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  eaop-supplychainx-frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    container_name: eaop-supplychainx-frontend
+    restart: unless-stopped
+    mem_limit: 128m
+    environment:
+      TRUSTED_PROXY_IPS: "${TRUSTED_PROXY_IPS:-127.0.0.1/32,172.16.0.0/12}"
+    ports:
+      - "${SCX_FRONTEND_BIND_HOST:-0.0.0.0}:${SCX_FRONTEND_PORT:-8102}:8080"
+    depends_on:
+      eaop-supplychainx-api:
+        condition: service_healthy
+    networks:
+      - eaop_iam_net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/healthz || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+networks:
+  eaop_iam_net:
+    external: true
+    name: ${EAOP_IAM_NETWORK:-eaop_iam_net}

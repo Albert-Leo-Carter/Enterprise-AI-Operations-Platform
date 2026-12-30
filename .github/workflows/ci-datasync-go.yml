@@ -1,0 +1,103 @@
+name: CI - EAOP DataSync Go Engine & Connector Hub
+
+on:
+  push:
+    branches: [main, develop, feature/go-datasync, "integration/*", "fix/*"]
+    paths:
+      - "data/datasync/**"
+      - ".github/workflows/ci-datasync-go.yml"
+  pull_request:
+    branches: [main, develop]
+    paths:
+      - "data/datasync/**"
+      - ".github/workflows/ci-datasync-go.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  datasync-go-unit-and-security:
+    name: Go 1.23 Vet, Race Detector, SSRF, SFTP Pinning, Exact Decimal & IAM Security Suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: data/datasync
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version: "1.23"
+          cache: false
+      - name: Tidy modules, run go vet and race-enabled unit test suite
+        run: |
+          go mod tidy
+          go vet ./...
+          go test -race -v ./...
+
+  datasync-go-live-pg16-redis7:
+    name: Live PG16 NOBYPASSRLS FORCE RLS, HQ Read-Only, Append-Only & Redis 7 Lua Lock / Fail-Closed
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-bookworm
+        env:
+          POSTGRES_DB: eaop_datasync
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_super_password_123
+        ports:
+          - 5441:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6388:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version: "1.23"
+          cache: false
+      - name: Provision NOBYPASSRLS roles (eaop_ds_owner / eaop_ds_app) & apply 0001_init_datasync.sql
+        env:
+          PGPASSWORD: ci_super_password_123
+        run: |
+          psql -h 127.0.0.1 -p 5441 -U postgres -d eaop_datasync -v ON_ERROR_STOP=1 -c "CREATE ROLE eaop_ds_owner LOGIN PASSWORD 'ci_ds_owner_pwd_123' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;"
+          psql -h 127.0.0.1 -p 5441 -U postgres -d eaop_datasync -v ON_ERROR_STOP=1 -c "CREATE ROLE eaop_ds_app LOGIN PASSWORD 'ci_ds_app_pwd_123' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;"
+          psql -h 127.0.0.1 -p 5441 -U postgres -d eaop_datasync -v ON_ERROR_STOP=1 -c "GRANT CREATE, USAGE ON SCHEMA public TO eaop_ds_owner; ALTER SCHEMA public OWNER TO eaop_ds_owner; GRANT USAGE ON SCHEMA public TO eaop_ds_app;"
+          psql -h 127.0.0.1 -p 5441 -U postgres -d eaop_datasync -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS pgcrypto;"
+          PGPASSWORD=ci_ds_owner_pwd_123 psql -h 127.0.0.1 -p 5441 -U eaop_ds_owner -d eaop_datasync -v ON_ERROR_STOP=1 -f data/datasync/migrations/0001_init_datasync.sql
+          PGPASSWORD=ci_ds_owner_pwd_123 psql -h 127.0.0.1 -p 5441 -U eaop_ds_owner -d eaop_datasync -v ON_ERROR_STOP=1 -c "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO eaop_ds_app;"
+          PGPASSWORD=ci_ds_owner_pwd_123 psql -h 127.0.0.1 -p 5441 -U eaop_ds_owner -d eaop_datasync -v ON_ERROR_STOP=1 -c "REVOKE UPDATE, DELETE ON datasync_sync_batch_logs, datasync_audit_events FROM eaop_ds_app;"
+      - name: Run live PG16 FORCE RLS / HQ Read-Only / Append-Only & Redis 7 Lua Lock tests
+        working-directory: data/datasync
+        env:
+          EAOP_REQUIRE_LIVE_PG16: "1"
+          DATASYNC_PG16_TEST_APP_URL: postgres://eaop_ds_app:ci_ds_app_pwd_123@127.0.0.1:5441/eaop_datasync?sslmode=disable
+          DATASYNC_REDIS7_TEST_URL: redis://127.0.0.1:6388/6
+        run: |
+          go mod tidy
+          go test -race -v ./internal/store/... ./internal/lock/...
+
+  datasync-go-docker-build-check:
+    name: Non-Root Multi-Stage Dockerfile Build Check (eaop-datasync-api, UID 10001)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Build non-root eaop-datasync-api Docker image and verify UID 10001
+        run: |
+          docker build -f data/datasync/Dockerfile -t eaop-datasync-api:ci-check data/datasync
+          IMAGE_USER="$(docker inspect --format '{{.Config.User}}' eaop-datasync-api:ci-check)"
+          echo "Built image user: ${IMAGE_USER}"
+          test "${IMAGE_USER}" = "10001:10001"
