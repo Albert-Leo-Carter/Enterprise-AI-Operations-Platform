@@ -1,8 +1,8 @@
-name: CI - EAOP FinanceX Backend
+name: CI - EAOP FinanceX Fullstack
 
 on:
   push:
-    branches: [main, develop, feature/financex, "integration/*", "fix/*"]
+    branches: [main, develop, feature/financex, feature/financex-frontend, "integration/*", "fix/*"]
     paths:
       - "apps/financex/**"
       - "shared/**"
@@ -106,3 +106,33 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - name: Build non-root FinanceX Docker image
         run: docker build -f apps/financex/backend/Dockerfile -t eaop-financex-api:ci-check .
+
+  financex-frontend-build:
+    name: FinanceX Frontend Typecheck, Vitest, Vite Build & Nginx Validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-node@1d0ff469b7ec7b3cb9d8673fde0c81c44821de2a # v4.2.0
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: apps/financex/frontend/package-lock.json
+      - name: Install frontend dependencies (npm ci)
+        working-directory: apps/financex/frontend
+        run: npm ci --no-audit --no-fund
+      - name: TypeScript typecheck (vue-tsc --noEmit)
+        working-directory: apps/financex/frontend
+        run: npx vue-tsc --noEmit
+      - name: Run Vitest unit & security suite
+        working-directory: apps/financex/frontend
+        run: npx vitest run
+      - name: Production Vite build
+        working-directory: apps/financex/frontend
+        run: npx vite build
+      - name: Validate Nginx config & security headers (nginx -t)
+        run: |
+          docker run --rm \
+            -v "${{ github.workspace }}/apps/financex/nginx/nginx.conf:/etc/nginx/conf.d/default.conf:ro" \
+            -v "${{ github.workspace }}/apps/financex/nginx/security_headers.conf:/etc/nginx/security_headers.conf:ro" \
+            nginx:1.27-alpine nginx -t
