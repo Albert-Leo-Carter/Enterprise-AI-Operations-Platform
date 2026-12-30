@@ -1,0 +1,53 @@
+# Independent deployment for EAOP Phase 4 IndustrialX (Backend :8103 + Non-Root Frontend :8104 -> 8080).
+# Reuses external `eaop_iam_net` and converges trusted proxy IPs via `${TRUSTED_PROXY_IPS}`.
+
+name: eaop-industrialx
+
+services:
+  eaop-industrialx-api:
+    build:
+      context: ../..
+      dockerfile: apps/industrialx/backend/Dockerfile
+    container_name: eaop-industrialx-api
+    restart: unless-stopped
+    env_file:
+      - ./backend/.env
+    environment:
+      PORT: "8103"
+      TRUSTED_PROXY_IPS: "${TRUSTED_PROXY_IPS:-127.0.0.1/32,172.16.0.0/12}"
+    ports:
+      - "${INDX_API_BIND_HOST:-127.0.0.1}:${INDX_API_PORT:-8103}:8103"
+    networks:
+      - eaop_iam_net
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8103/health/live', timeout=3)\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  eaop-industrialx-frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    container_name: eaop-industrialx-frontend
+    restart: unless-stopped
+    mem_limit: 128m
+    environment:
+      TRUSTED_PROXY_IPS: "${TRUSTED_PROXY_IPS:-127.0.0.1/32,172.16.0.0/12}"
+    ports:
+      - "${INDX_FRONTEND_BIND_HOST:-0.0.0.0}:${INDX_FRONTEND_PORT:-8104}:8080"
+    depends_on:
+      eaop-industrialx-api:
+        condition: service_healthy
+    networks:
+      - eaop_iam_net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/healthz || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+networks:
+  eaop_iam_net:
+    external: true
+    name: ${EAOP_IAM_NETWORK:-eaop_iam_net}
