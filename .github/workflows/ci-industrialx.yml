@@ -1,8 +1,8 @@
-name: CI - EAOP IndustrialX Backend
+name: CI - EAOP IndustrialX Fullstack
 
 on:
   push:
-    branches: [main, develop, feature/industrialx, "integration/*", "fix/*"]
+    branches: [main, develop, feature/industrialx, feature/industrialx-frontend, "integration/*", "fix/*"]
     paths:
       - "apps/industrialx/**"
       - "shared/**"
@@ -106,3 +106,33 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - name: Build non-root IndustrialX Docker image
         run: docker build -f apps/industrialx/backend/Dockerfile -t eaop-industrialx-api:ci-check .
+
+  industrialx-frontend-build:
+    name: IndustrialX Frontend Typecheck, Vitest, Vite Build & Nginx Validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-node@1d0ff469b7ec7b3cb9d8673fde0c81c44821de2a # v4.2.0
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: apps/industrialx/frontend/package-lock.json
+      - name: Install frontend dependencies (npm ci)
+        working-directory: apps/industrialx/frontend
+        run: npm ci --no-audit --no-fund
+      - name: TypeScript typecheck (vue-tsc --noEmit)
+        working-directory: apps/industrialx/frontend
+        run: npx vue-tsc --noEmit
+      - name: Run Vitest unit & security suite
+        working-directory: apps/industrialx/frontend
+        run: npx vitest run
+      - name: Production Vite build
+        working-directory: apps/industrialx/frontend
+        run: npx vite build
+      - name: Validate Nginx config & security headers (nginx -t)
+        run: |
+          docker run --rm \
+            -v "${{ github.workspace }}/apps/industrialx/nginx/nginx.conf:/etc/nginx/conf.d/default.conf:ro" \
+            -v "${{ github.workspace }}/apps/industrialx/nginx/security_headers.conf:/etc/nginx/security_headers.conf:ro" \
+            nginx:1.27-alpine nginx -t
