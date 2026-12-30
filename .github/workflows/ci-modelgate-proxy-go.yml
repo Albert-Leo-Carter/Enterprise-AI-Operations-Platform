@@ -1,0 +1,78 @@
+name: CI - EAOP ModelGate Proxy (Go 1.23 SSE Data Plane)
+
+on:
+  push:
+    branches: [main, develop, feature/go-modelgate-proxy, "integration/*", "fix/*"]
+    paths:
+      - "ai/modelgate-proxy/**"
+      - ".github/workflows/ci-modelgate-proxy-go.yml"
+  pull_request:
+    branches: [main, develop]
+    paths:
+      - "ai/modelgate-proxy/**"
+      - ".github/workflows/ci-modelgate-proxy-go.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  modelgate-proxy-go-unit-and-race:
+    name: Go 1.23 Mod Tidy, Vet & Race-Detector Unit Suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: ai/modelgate-proxy
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+          cache: false
+      - name: Resolve Go dependencies, vet and run full unit suite with race detector
+        run: |
+          go mod tidy
+          go vet ./...
+          go test -race -v ./...
+
+  modelgate-proxy-go-live-redis7:
+    name: Live Redis 7 Two-Phase Atomic Lua Limiter & SSE Disconnect Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6387:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+          cache: false
+      - name: Run live Redis 7 atomic Lua limiter & API SSE disconnect tests (Fail-Closed)
+        working-directory: ai/modelgate-proxy
+        env:
+          EAOP_REQUIRE_LIVE_REDIS: "1"
+          MODELGATE_REDIS_TEST_URL: redis://127.0.0.1:6387/6
+        run: |
+          go mod tidy
+          go test -race -v ./internal/limiter/... ./internal/api/...
+
+  modelgate-proxy-go-docker-build-check:
+    name: Non-Root Multi-Stage Dockerfile Build Check (eaop-modelgate-proxy, UID 10001)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Build and verify non-root UID 10001 Docker image
+        run: |
+          docker build -f ai/modelgate-proxy/Dockerfile -t eaop-modelgate-proxy:ci-check .
+          IMG_USER=$(docker inspect --format '{{.Config.User}}' eaop-modelgate-proxy:ci-check)
+          echo "Container USER=${IMG_USER}"
+          test "${IMG_USER}" = "10001:10001"
