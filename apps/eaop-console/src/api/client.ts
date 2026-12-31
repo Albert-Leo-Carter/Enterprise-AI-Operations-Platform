@@ -12,6 +12,9 @@ export const RAG_API_BASE = import.meta.env.VITE_RAG_API_BASE || '/rag-api'
 export const OBS_API_BASE = import.meta.env.VITE_OBS_API_BASE || '/obs-api'
 export const WF_API_BASE = import.meta.env.VITE_WF_API_BASE || '/wf-api'
 export const DATA_API_BASE = import.meta.env.VITE_DATA_API_BASE || '/data-api'
+export const TASKFLOW_API_BASE = import.meta.env.VITE_TASKFLOW_API_BASE || '/taskflow-api'
+export const DATASYNC_API_BASE = import.meta.env.VITE_DATASYNC_API_BASE || '/datasync-api'
+export const PORTAL_HEALTH_BASE = import.meta.env.VITE_PORTAL_HEALTH_BASE || '/portal-health'
 
 function createTraceId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -120,6 +123,24 @@ export const dataClient = axios.create({
   },
 })
 
+export const taskflowClient = axios.create({
+  baseURL: TASKFLOW_API_BASE,
+  timeout: 60000,
+  headers: {
+    'Content-Type': 'application/json',
+    'X-EAOP-App-Id': 'eaop_console',
+  },
+})
+
+export const datasyncClient = axios.create({
+  baseURL: DATASYNC_API_BASE,
+  timeout: 60000,
+  headers: {
+    'Content-Type': 'application/json',
+    'X-EAOP-App-Id': 'eaop_console',
+  },
+})
+
 // Single-flight promise prevents concurrent 401 refresh races from triggering Refresh Token reuse circuit breaker
 let inflightRefresh: Promise<string | null> | null = null
 
@@ -219,6 +240,8 @@ attachGatewayInterceptors(ragClient)
 attachGatewayInterceptors(obsClient)
 attachGatewayInterceptors(wfClient)
 attachGatewayInterceptors(dataClient)
+attachGatewayInterceptors(taskflowClient)
+attachGatewayInterceptors(datasyncClient)
 
 export interface ParsedApiError {
   status: number | null
@@ -229,12 +252,29 @@ export interface ParsedApiError {
 export function parseApiError(err: unknown, fallback = '请求失败，请检查网络或权限后重试'): ParsedApiError {
   if (axios.isAxiosError(err)) {
     const status = err.response?.status ?? null
-    const payload = err.response?.data as { code?: string; message?: string; detail?: unknown } | undefined
-    if (payload?.message) {
+    const payload = err.response?.data as
+      | {
+          code?: string
+          error_code?: string
+          message?: string
+          error?: { code?: string; message?: string }
+          detail?: unknown
+        }
+      | undefined
+    if (payload?.error?.message) {
+      const code = payload.error.code || (status ? `HTTP_${status}` : 'API_ERROR')
       return {
         status,
-        code: payload.code || (status ? `HTTP_${status}` : 'API_ERROR'),
-        message: payload.code ? `[${payload.code}] ${payload.message}` : payload.message,
+        code,
+        message: `[${code}] ${payload.error.message}`,
+      }
+    }
+    if (payload?.message) {
+      const code = payload.code || payload.error_code || (status ? `HTTP_${status}` : 'API_ERROR')
+      return {
+        status,
+        code,
+        message: payload.code || payload.error_code ? `[${code}] ${payload.message}` : payload.message,
       }
     }
     if (Array.isArray(payload?.detail) && payload.detail.length > 0) {

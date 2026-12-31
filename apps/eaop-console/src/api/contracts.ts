@@ -9,12 +9,17 @@ function resolvePortalOrigin(port: number): string {
 
 export const EXTERNAL_PORTALS = {
   reconcilexUrl: import.meta.env.VITE_RECONCILEX_URL || resolvePortalOrigin(8088),
+  supplychainxUrl: import.meta.env.VITE_SUPPLYCHAINX_URL || resolvePortalOrigin(8101),
+  financexUrl: import.meta.env.VITE_FINANCEX_URL || resolvePortalOrigin(8102),
+  industrialxUrl: import.meta.env.VITE_INDUSTRIALX_URL || resolvePortalOrigin(8103),
+  assetxUrl: import.meta.env.VITE_ASSETX_URL || resolvePortalOrigin(8104),
+  modelgateProxyUrl: import.meta.env.VITE_MODELGATE_PROXY_URL || resolvePortalOrigin(8112),
   iamAdminUrl: import.meta.env.VITE_IAM_ADMIN_URL || resolvePortalOrigin(8091),
 } as const
 
 /**
- * Third-layer independent business applications catalog.
- * Strictly distinguishes LIVE systems from PLANNED systems per EAOP Phase 3 M2 rules.
+ * Third-layer independent business applications catalog (v4.2.0-ga full-stack).
+ * All 5 group business applications are delivered in v4.2.0-ga with real /health/ready probing.
  */
 export const BUSINESS_APPLICATIONS_CATALOG: readonly BusinessApplicationItem[] = [
   {
@@ -25,7 +30,9 @@ export const BUSINESS_APPLICATIONS_CATALOG: readonly BusinessApplicationItem[] =
     description:
       '面向电商 OMS、第三方支付渠道与 ERP 的确定性业财核对平台，支持 1:1 / 1:N / N:1 / 三方联合对账、跨期挂账、异常聚类、LangGraph 只读归因与 ZSTD 冷归档。',
     status: 'LIVE',
-    version_label: 'V1.2.1 · AUTH_MODE=hybrid',
+    version_label: 'v4.2.0-ga · :8088',
+    port: 8088,
+    health_probe_key: 'reconcilex',
     entry_url: EXTERNAL_PORTALS.reconcilexUrl,
     required_permissions: [
       'reconcilex:datasource:read',
@@ -35,60 +42,96 @@ export const BUSINESS_APPLICATIONS_CATALOG: readonly BusinessApplicationItem[] =
     ],
     capabilities: ['Decimal 银行家舍入', 'PG16 29表 FORCE RLS', 'SFTP/API/Webhook 连接器', 'DuckDB 确定性引擎'],
     owner_layer: 'apps/reconcilex/',
+    runtime_stack: 'FastAPI + Vue 3 + PG16',
   },
   {
     app_code: 'supplychainx',
     name: 'SupplyChainX 供应链智能运营平台',
     english_name: 'SupplyChainX',
     domain: '供应链计划与履约协同',
-    description: '面向多仓补货预测、供应商履约协同、库存周转优化与异常预警的集团级供应链智能运营系统。',
-    status: 'PLANNED',
-    version_label: 'PLANNED · Phase 4 规划中',
-    entry_url: null,
+    description:
+      '面向多仓补货预测、供应商履约协同、库存周转优化与异常预警的集团级供应链智能运营系统，内置 RS256 零信任认证与 FORCE RLS 租户隔离。',
+    status: 'LIVE',
+    version_label: 'v4.2.0-ga · :8101',
+    port: 8101,
+    health_probe_key: 'supplychainx',
+    entry_url: EXTERNAL_PORTALS.supplychainxUrl,
     required_permissions: ['supplychainx:workspace:read'],
-    capabilities: ['需求预测', '智能补货协同', '供应商履约风控', 'WMS/ERP 统一集成'],
-    owner_layer: 'apps/supplychainx/ (规划)',
-  },
-  {
-    app_code: 'industrialx',
-    name: 'IndustrialX 工业智能运维平台',
-    english_name: 'IndustrialX',
-    domain: '设备预测性维护与工业质检',
-    description: '面向制造产线 IoT 传感遥测监控、预测性维护、工艺异常诊断与工单闭环的工业智能运维系统。',
-    status: 'PLANNED',
-    version_label: 'PLANNED · Phase 4 规划中',
-    entry_url: null,
-    required_permissions: ['industrialx:workspace:read'],
-    capabilities: ['设备健康孪生', '预测性维护', '工艺质检归因', '工单联动'],
-    owner_layer: 'apps/industrialx/ (规划)',
+    capabilities: ['多仓补货预测', '供应商履约风控', '库存周转优化', 'PG16 FORCE RLS'],
+    owner_layer: 'apps/supplychainx/',
+    runtime_stack: 'FastAPI + Vue 3 + PG16',
   },
   {
     app_code: 'financex',
     name: 'FinanceX 金融业务与风险管理平台',
     english_name: 'FinanceX',
     domain: '资金风控与合规反欺诈',
-    description: '面向集团司库资金头寸、交易反欺诈监测、信用评级与金融监管合规报送的智能风险管理平台。',
-    status: 'PLANNED',
-    version_label: 'PLANNED · Phase 4 规划中',
-    entry_url: null,
+    description:
+      '面向集团司库资金头寸、交易反欺诈监测、信用评级与金融监管合规报送的智能风险管理平台，支持 Decimal(18,6) 精确核算与 SoD 双人异人审批。',
+    status: 'LIVE',
+    version_label: 'v4.2.0-ga · :8102',
+    port: 8102,
+    health_probe_key: 'financex',
+    entry_url: EXTERNAL_PORTALS.financexUrl,
     required_permissions: ['financex:workspace:read'],
-    capabilities: ['实时交易风控', '资金流动性监测', '合规报告辅助', 'SoD 双人审批'],
-    owner_layer: 'apps/financex/ (规划)',
+    capabilities: ['实时交易反欺诈', '司库流动性监测', 'Decimal(18,6) 核算', 'SoD 双人审批'],
+    owner_layer: 'apps/financex/',
+    runtime_stack: 'FastAPI + Vue 3 + PG16',
+  },
+  {
+    app_code: 'industrialx',
+    name: 'IndustrialX 工业智能运维平台',
+    english_name: 'IndustrialX',
+    domain: '设备预测性维护与工业质检',
+    description:
+      '面向制造产线 IoT 传感遥测监控、预测性维护、工艺异常诊断与工单闭环的工业智能运维系统，打通设备健康孪生与维护工单全链路。',
+    status: 'LIVE',
+    version_label: 'v4.2.0-ga · :8103',
+    port: 8103,
+    health_probe_key: 'industrialx',
+    entry_url: EXTERNAL_PORTALS.industrialxUrl,
+    required_permissions: ['industrialx:workspace:read'],
+    capabilities: ['设备健康孪生', '预测性维护', '工艺质检归因', '工单闭环联动'],
+    owner_layer: 'apps/industrialx/',
+    runtime_stack: 'FastAPI + Vue 3 + PG16',
   },
   {
     app_code: 'assetx',
     name: 'AssetX 企业资产管理平台',
     english_name: 'AssetX',
     domain: '固定资产与数字化资产全生命周期',
-    description: '面向集团固定资产、IT 基础设施与软件许可证的采购、折旧、盘点与效能分析管理系统。',
-    status: 'PLANNED',
-    version_label: 'PLANNED · Phase 4 规划中',
-    entry_url: null,
+    description:
+      '面向集团固定资产、IT 基础设施与软件许可证的采购、折旧、盘点与效能分析管理系统，内置全生命周期不可变台账与自动折旧引擎。',
+    status: 'LIVE',
+    version_label: 'v4.2.0-ga · :8104',
+    port: 8104,
+    health_probe_key: 'assetx',
+    entry_url: EXTERNAL_PORTALS.assetxUrl,
     required_permissions: ['assetx:workspace:read'],
-    capabilities: ['全生命周期台账', '自动折旧核算', '智能盘点', '利用率分析'],
-    owner_layer: 'apps/assetx/ (规划)',
+    capabilities: ['全生命周期台账', 'Decimal 自动折旧', '智能盘点核销', '资产效能分析'],
+    owner_layer: 'apps/assetx/',
+    runtime_stack: 'FastAPI + Vue 3 + PG16',
   },
 ] as const
+
+export const MODELGATE_PROXY_CATALOG_ITEM: BusinessApplicationItem = {
+  app_code: 'modelgate_proxy',
+  name: 'Go ModelGate Proxy 高并发 SSE 数据面代理',
+  english_name: 'ModelGate Proxy',
+  domain: '第二层 AI 数据面加速与零缓冲 SSE 转发',
+  description:
+    '基于 Go 1.23 构建的高并发大模型推理数据面反向代理，提供 RS256 JWKS 本地验签、Redis 7 原子 Lua RPM/并发限流、三态熔断器与零缓冲 SSE 流式转发。',
+  status: 'LIVE',
+  version_label: 'v4.2.0-ga · Go 1.23 · :8112',
+  port: 8112,
+  health_probe_key: 'modelgate',
+  entry_url: EXTERNAL_PORTALS.modelgateProxyUrl,
+  required_permissions: ['ai:model:read'],
+  capabilities: ['Go 1.23 零缓冲 SSE', 'Redis 7 原子 Lua 限流', '三态熔断降级', 'RS256 JWKS Fail-Closed'],
+  owner_layer: 'ai/modelgate-proxy/',
+  runtime_stack: 'Go 1.23 + Redis 7',
+  is_data_plane: true,
+}
 
 export const MODEL_GATEWAY_CONTRACTS: readonly ApiContractDescriptor[] = [
   {

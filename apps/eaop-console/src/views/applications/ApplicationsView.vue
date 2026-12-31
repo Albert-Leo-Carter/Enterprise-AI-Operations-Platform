@@ -4,59 +4,103 @@
       <div>
         <h1 class="eaop-page-title">业务系统中心</h1>
         <p class="eaop-page-subtitle">
-          第三层集团独立业务应用统一入口 · 严格遵循三层职责边界，访问前校验当前租户与 IAM 授权，规划系统明确标注 PLANNED。
+          EAOP v4.2.0-ga 集团 5 大独立业务系统与 Go ModelGate Proxy 数据面统一入口 · 实时聚合 `/health/ready` 探活状态，严格遵循三层边界与租户 IAM 授权。
         </p>
       </div>
 
-      <el-radio-group v-model="statusFilter" size="small">
-        <el-radio-button value="ALL">全部系统 ({{ apps.length }})</el-radio-button>
-        <el-radio-button value="LIVE">已上线 LIVE ({{ liveCount }})</el-radio-button>
-        <el-radio-button value="PLANNED">规划中 PLANNED ({{ plannedCount }})</el-radio-button>
-      </el-radio-group>
+      <div class="header-actions">
+        <el-radio-group v-model="probeFilter" size="small">
+          <el-radio-button value="ALL">全部服务 ({{ allServices.length }})</el-radio-button>
+          <el-radio-button value="ONLINE">在线 ONLINE ({{ onlineCount }})</el-radio-button>
+          <el-radio-button value="OFFLINE">离线 / 降级 ({{ offlineOrDegradedCount }})</el-radio-button>
+        </el-radio-group>
+        <el-button size="small" plain :loading="probing" @click="refreshHealth">
+          重新探活
+        </el-button>
+      </div>
     </div>
+
+    <el-alert
+      v-if="auth.isSupervisory"
+      class="hq-supervisory-banner"
+      type="warning"
+      :closable="false"
+      show-icon
+      title="当前处于集团总部只读监管视角（GROUP_HQ_SUPERVISORY_VIEW）：可巡检各业务系统实时在线状态与门户入口，业务写操作由目标系统后端强制拦截。"
+    />
+
+    <el-alert
+      v-if="!probing && onlineCount === 0"
+      class="offline-honest-banner"
+      type="info"
+      :closable="false"
+      show-icon
+      title="当前暂无业务系统或 ModelGate Proxy 返回 /health/ready=200（诚实离线态，严禁伪造在线指标）。请确认目标容器或本地服务已启动后点击「重新探活」。"
+    />
 
     <GlassCard class="boundary-banner">
       <div class="boundary-grid">
         <div class="boundary-tier">
           <span class="tier-tag">第一层</span>
-          <strong>集团统一门户（EAOP Console）</strong>
-          <span>负责统一身份体验、驾驶舱与 AI 控制面，不承载具体业务明细逻辑</span>
+          <strong>集团统一门户（EAOP Console :8092）</strong>
+          <span>负责统一身份体验、驾驶舱与 AI 控制面，实时聚合探活与门户直达</span>
         </div>
         <div class="boundary-arrow">→</div>
         <div class="boundary-tier">
           <span class="tier-tag tier-ai">第二层</span>
-          <strong>集团共享技术平台（IAM + AI + Data）</strong>
-          <span>RS256 认证、租户隔离、模型网关与 Agent 引擎跨业务复用</span>
+          <strong>共享技术平台 + Go 数据面（IAM / AI / ModelGate :8112）</strong>
+          <span>RS256 认证、租户隔离、Go 1.23 高并发 SSE 代理与 TaskFlow/DataSync</span>
         </div>
         <div class="boundary-arrow">→</div>
         <div class="boundary-tier">
           <span class="tier-tag tier-live">第三层</span>
-          <strong>独立业务应用（ReconcileX 等）</strong>
-          <span>独立数据模型、独立部署边界，按当前租户权限精确隔离</span>
+          <strong>5 大独立业务系统（:8088 / :8101–:8104）</strong>
+          <span>ReconcileX · SupplyChainX · FinanceX · IndustrialX · AssetX 全栈 GA</span>
         </div>
       </div>
     </GlassCard>
 
-    <div class="apps-grid">
+    <div class="summary-strip">
+      <div class="summary-pill">
+        <span class="summary-label">5 大业务系统在线</span>
+        <strong class="summary-val tabular-num">{{ businessOnlineCount }} / {{ businessApps.length }}</strong>
+      </div>
+      <div class="summary-pill">
+        <span class="summary-label">Go ModelGate Proxy (:8112)</span>
+        <strong class="summary-val font-mono-code">{{ probeStatusLabel(healthMap.modelgate?.status) }}</strong>
+      </div>
+      <div class="summary-pill">
+        <span class="summary-label">最近全量探活时间</span>
+        <strong class="summary-val tabular-num">{{ lastCheckedAt ? formatDateTime(lastCheckedAt) : '探活中…' }}</strong>
+      </div>
+    </div>
+
+    <div v-if="filteredServices.length === 0" class="empty-filter-box">
+      <el-empty description="当前筛选条件下暂无匹配的业务系统或数据面服务（可切换至「全部服务」查看完整清单）" />
+    </div>
+
+    <div v-else class="apps-grid">
       <GlassCard
-        v-for="app in filteredApps"
+        v-for="app in filteredServices"
         :key="app.app_code"
-        :variant="app.status === 'LIVE' ? 'highlight' : 'default'"
+        :variant="healthMap[app.health_probe_key]?.status === 'ONLINE' ? 'highlight' : 'default'"
         hoverable
         class="app-card"
+        :data-app-code="app.app_code"
       >
         <div class="app-card-head">
           <div>
             <div class="app-code-row">
               <code class="eaop-code-pill">{{ app.app_code }}</code>
               <span class="app-domain">{{ app.domain }}</span>
+              <el-tag v-if="app.is_data_plane" size="small" type="info" effect="plain">Go 1.23 数据面</el-tag>
             </div>
             <h3 class="app-name">{{ app.name }}</h3>
           </div>
           <StatusPulse
-            :tone="app.status === 'LIVE' ? 'live' : 'planned'"
-            :pulse="app.status === 'LIVE'"
-            :label="app.status"
+            :tone="probePulseTone(healthMap[app.health_probe_key]?.status)"
+            :pulse="healthMap[app.health_probe_key]?.status === 'ONLINE'"
+            :label="probeStatusLabel(healthMap[app.health_probe_key]?.status)"
           />
         </div>
 
@@ -68,31 +112,56 @@
 
         <div class="app-meta-grid">
           <div class="meta-cell">
-            <span class="meta-k">当前版本 / 阶段</span>
+            <span class="meta-k">版本与服务端口</span>
             <span class="meta-v font-mono-code">{{ app.version_label }}</span>
+          </div>
+          <div class="meta-cell">
+            <span class="meta-k">/health/ready 探活详情</span>
+            <span class="meta-v font-mono-code probe-detail-text">
+              {{ formatProbeDetail(healthMap[app.health_probe_key]) }}
+            </span>
           </div>
           <div class="meta-cell">
             <span class="meta-k">租户授权状态</span>
             <el-tag
               size="small"
-              :type="isAppAuthorized(app) ? 'success' : app.status === 'PLANNED' ? 'info' : 'warning'"
+              :type="isAppAuthorized(app) ? 'success' : 'warning'"
               effect="plain"
             >
               {{ authorizationLabel(app) }}
             </el-tag>
           </div>
           <div class="meta-cell">
-            <span class="meta-k">代码归属层</span>
-            <span class="meta-v font-mono-code">{{ app.owner_layer }}</span>
-          </div>
-          <div class="meta-cell">
-            <span class="meta-k">本租户最近访问</span>
-            <span class="meta-v tabular-num">{{ lastVisitMap[app.app_code] ? formatDateTime(lastVisitMap[app.app_code]) : '尚未访问' }}</span>
+            <span class="meta-k">{{ app.is_data_plane ? '技术栈与代码层' : '本租户最近访问' }}</span>
+            <span class="meta-v tabular-num">
+              <template v-if="app.is_data_plane">
+                {{ app.runtime_stack || app.owner_layer }}
+              </template>
+              <template v-else>
+                {{ lastVisitMap[app.app_code] ? formatDateTime(lastVisitMap[app.app_code]) : '尚未访问' }}
+              </template>
+            </span>
           </div>
         </div>
 
         <div class="app-card-footer">
-          <template v-if="app.status === 'LIVE' && app.entry_url">
+          <template v-if="app.is_data_plane">
+            <div class="footer-btn-group">
+              <el-button type="primary" size="small" plain @click="router.push('/ai-platform')">
+                打开 AI 模型网关
+              </el-button>
+              <el-button
+                v-if="app.entry_url"
+                size="small"
+                :disabled="healthMap[app.health_probe_key]?.status === 'OFFLINE'"
+                @click="openModelGateHealth(app)"
+              >
+                直达数据面端点
+              </el-button>
+            </div>
+            <span class="entry-url font-mono-code">{{ app.entry_url }}</span>
+          </template>
+          <template v-else>
             <el-button
               type="primary"
               :disabled="!isAppAuthorized(app)"
@@ -102,10 +171,6 @@
             </el-button>
             <span class="entry-url font-mono-code">{{ app.entry_url }}</span>
           </template>
-          <template v-else>
-            <el-button disabled>规划建设中（PLANNED）</el-button>
-            <span class="planned-note">尚未部署上线，严禁模拟业务接口</span>
-          </template>
         </div>
       </GlassCard>
     </div>
@@ -114,42 +179,108 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import GlassCard from '@/components/GlassCard.vue'
 import StatusPulse from '@/components/StatusPulse.vue'
 import {
   BUSINESS_APPLICATIONS_CATALOG,
+  MODELGATE_PROXY_CATALOG_ITEM,
   getLocalAppLastVisit,
   recordLocalAppVisit,
 } from '@/api/contracts'
+import {
+  probeAllPortalServicesHealthApi,
+  type PortalHealthProbeResult,
+  type PortalProbeStatus,
+  type PortalServiceKey,
+} from '@/api/portalHealth'
 import { useAuthStore } from '@/stores/auth'
 import type { BusinessApplicationItem } from '@/types/console'
 import { formatDateTime } from '@/utils/format'
 
+const router = useRouter()
 const auth = useAuthStore()
-const statusFilter = ref<'ALL' | 'LIVE' | 'PLANNED'>('ALL')
+
+const probeFilter = ref<'ALL' | 'ONLINE' | 'OFFLINE'>('ALL')
+const probing = ref(false)
+const lastCheckedAt = ref<string | null>(null)
 const lastVisitMap = reactive<Record<string, string | null>>({})
+const healthMap = reactive<Partial<Record<PortalServiceKey, PortalHealthProbeResult>>>({})
 
-const apps = BUSINESS_APPLICATIONS_CATALOG
-const liveCount = apps.filter((a) => a.status === 'LIVE').length
-const plannedCount = apps.filter((a) => a.status === 'PLANNED').length
+const businessApps = BUSINESS_APPLICATIONS_CATALOG
+const allServices: readonly BusinessApplicationItem[] = [
+  ...BUSINESS_APPLICATIONS_CATALOG,
+  MODELGATE_PROXY_CATALOG_ITEM,
+]
 
-const filteredApps = computed(() => {
-  if (statusFilter.value === 'ALL') return apps
-  return apps.filter((a) => a.status === statusFilter.value)
+let probeRequestSeq = 0
+
+const onlineCount = computed(
+  () => allServices.filter((s) => healthMap[s.health_probe_key]?.status === 'ONLINE').length
+)
+
+const businessOnlineCount = computed(
+  () => businessApps.filter((s) => healthMap[s.health_probe_key]?.status === 'ONLINE').length
+)
+
+const offlineOrDegradedCount = computed(() =>
+  allServices.filter((s) => {
+    const st = healthMap[s.health_probe_key]?.status
+    return st === 'OFFLINE' || st === 'DEGRADED'
+  }).length
+)
+
+const filteredServices = computed(() => {
+  if (probeFilter.value === 'ALL') return allServices
+  if (probeFilter.value === 'ONLINE') {
+    return allServices.filter((s) => healthMap[s.health_probe_key]?.status === 'ONLINE')
+  }
+  return allServices.filter((s) => {
+    const st = healthMap[s.health_probe_key]?.status
+    return st === 'OFFLINE' || st === 'DEGRADED'
+  })
 })
 
+function probePulseTone(status?: PortalProbeStatus): 'live' | 'info' | 'warning' | 'danger' {
+  if (status === 'ONLINE') return 'live'
+  if (status === 'DEGRADED') return 'warning'
+  if (status === 'OFFLINE') return 'danger'
+  return 'info'
+}
+
+function probeStatusLabel(status?: PortalProbeStatus): string {
+  if (status === 'ONLINE') return 'ONLINE · 就绪'
+  if (status === 'DEGRADED') return 'DEGRADED · 降级'
+  if (status === 'OFFLINE') return 'OFFLINE · 离线'
+  return 'CHECKING…'
+}
+
+function formatProbeDetail(res?: PortalHealthProbeResult): string {
+  if (!res) return '正在探测 /health/ready…'
+  if (res.status === 'ONLINE') {
+    return `${res.latency_ms ?? '-'}ms · ${res.detail}`
+  }
+  return res.detail
+}
+
 function isAppAuthorized(app: BusinessApplicationItem): boolean {
-  if (app.status !== 'LIVE') return false
+  if (app.is_data_plane) {
+    return app.required_permissions.length === 0 || auth.hasAnyPermission(app.required_permissions)
+  }
   const tenantEnabled = auth.hasAppEnabled(app.app_code)
   const hasPerm = app.required_permissions.length === 0 || auth.hasAnyPermission(app.required_permissions)
   return tenantEnabled && hasPerm
 }
 
 function authorizationLabel(app: BusinessApplicationItem): string {
-  if (app.status === 'PLANNED') return '规划未开通'
-  if (!auth.hasAppEnabled(app.app_code)) return `租户 ${auth.profile?.tenant_code} 未订阅`
-  if (!auth.hasAnyPermission(app.required_permissions)) return '当前角色无访问权'
+  if (app.is_data_plane) {
+    return isAppAuthorized(app) ? '共享平台可用' : '缺少 ai:model:read'
+  }
+  if (!auth.hasAppEnabled(app.app_code)) return `租户 ${auth.profile?.tenant_code || '-'} 未订阅`
+  if (app.required_permissions.length > 0 && !auth.hasAnyPermission(app.required_permissions)) {
+    return '当前角色无访问权'
+  }
   return auth.isSupervisory ? '集团只读监管可用' : '已授权可用'
 }
 
@@ -163,11 +294,34 @@ function launchApp(app: BusinessApplicationItem): void {
   window.open(app.entry_url, '_blank', 'noopener,noreferrer')
 }
 
+function openModelGateHealth(app: BusinessApplicationItem): void {
+  if (!app.entry_url) return
+  window.open(`${app.entry_url}/health/ready`, '_blank', 'noopener,noreferrer')
+}
+
+async function refreshHealth(): Promise<void> {
+  const seq = ++probeRequestSeq
+  probing.value = true
+  try {
+    const results = await probeAllPortalServicesHealthApi()
+    if (seq !== probeRequestSeq) return
+    for (const [key, value] of Object.entries(results) as Array<[PortalServiceKey, PortalHealthProbeResult]>) {
+      healthMap[key] = value
+    }
+    lastCheckedAt.value = new Date().toISOString()
+  } finally {
+    if (seq === probeRequestSeq) {
+      probing.value = false
+    }
+  }
+}
+
 onMounted(() => {
   const tenantCode = auth.profile?.tenant_code || 'default'
-  for (const app of apps) {
+  for (const app of allServices) {
     lastVisitMap[app.app_code] = getLocalAppLastVisit(tenantCode, app.app_code)
   }
+  void refreshHealth()
 })
 </script>
 
@@ -176,6 +330,13 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 
 .boundary-banner {
@@ -231,6 +392,36 @@ onMounted(() => {
   font-weight: 600;
 }
 
+.summary-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.summary-pill {
+  padding: 12px 16px;
+  border-radius: 10px;
+  background: rgba(15, 28, 56, 0.55);
+  border: 1px solid var(--eaop-border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.summary-label {
+  font-size: 11px;
+  color: var(--eaop-text-muted);
+}
+
+.summary-val {
+  font-size: 15px;
+  color: var(--eaop-text-primary);
+}
+
+.empty-filter-box {
+  padding: 24px 0;
+}
+
 .apps-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(410px, 1fr));
@@ -255,6 +446,7 @@ onMounted(() => {
   align-items: center;
   gap: 8px;
   margin-bottom: 6px;
+  flex-wrap: wrap;
 }
 
 .app-domain {
@@ -317,6 +509,10 @@ onMounted(() => {
   color: var(--eaop-text-primary);
 }
 
+.probe-detail-text {
+  word-break: break-word;
+}
+
 .app-card-footer {
   margin-top: auto;
   display: flex;
@@ -325,6 +521,13 @@ onMounted(() => {
   gap: 10px;
   padding-top: 8px;
   border-top: 1px solid var(--eaop-border-subtle);
+  flex-wrap: wrap;
+}
+
+.footer-btn-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .entry-url {
@@ -332,12 +535,11 @@ onMounted(() => {
   color: var(--eaop-text-muted);
 }
 
-.planned-note {
-  font-size: 12px;
-  color: var(--eaop-text-muted);
-}
+@media (max-width: 768px) {
+  .summary-strip {
+    grid-template-columns: 1fr;
+  }
 
-@media (max-width: 600px) {
   .apps-grid {
     grid-template-columns: 1fr;
   }

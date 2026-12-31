@@ -1,7 +1,31 @@
-import { beforeEach, describe, expect, it } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import ElementPlus from 'element-plus'
+
+vi.mock('vue-router', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('vue-router')>()
+  return {
+    ...actual,
+    useRouter: () => ({ push: vi.fn() }),
+  }
+})
+
+vi.mock('@/api/portalHealth', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/api/portalHealth')>()
+  return {
+    ...actual,
+    probeAllPortalServicesHealthApi: vi.fn().mockResolvedValue({
+      reconcilex: { key: 'reconcilex', status: 'ONLINE', http_status: 200, latency_ms: 12, service_name: 'reconcilex-api', detail: 'db=ok', checked_at: '2026-12-31T00:00:00Z' },
+      supplychainx: { key: 'supplychainx', status: 'ONLINE', http_status: 200, latency_ms: 15, service_name: 'eaop-supplychainx-api', detail: 'db=ok', checked_at: '2026-12-31T00:00:00Z' },
+      financex: { key: 'financex', status: 'ONLINE', http_status: 200, latency_ms: 14, service_name: 'eaop-financex-api', detail: 'db=ok', checked_at: '2026-12-31T00:00:00Z' },
+      industrialx: { key: 'industrialx', status: 'ONLINE', http_status: 200, latency_ms: 18, service_name: 'eaop-industrialx-api', detail: 'db=ok', checked_at: '2026-12-31T00:00:00Z' },
+      assetx: { key: 'assetx', status: 'ONLINE', http_status: 200, latency_ms: 16, service_name: 'eaop-assetx-api', detail: 'db=ok', checked_at: '2026-12-31T00:00:00Z' },
+      modelgate: { key: 'modelgate', status: 'ONLINE', http_status: 200, latency_ms: 9, service_name: 'eaop-modelgate-proxy', detail: 'redis=ok', checked_at: '2026-12-31T00:00:00Z' },
+    }),
+  }
+})
+
 import ApplicationsView from '@/views/applications/ApplicationsView.vue'
 import OrchestrationView from '@/views/orchestration/OrchestrationView.vue'
 import { useAuthStore } from '@/stores/auth'
@@ -39,19 +63,19 @@ describe('EAOP Console Core Views & Honest Data Compliance', () => {
     })
   })
 
-  it('marks ReconcileX as LIVE and all 4 future apps as PLANNED in Business Systems Center', () => {
+  it('renders all 5 GA business apps and Go ModelGate Proxy with zero PLANNED labels in Business Systems Center', async () => {
     const wrapper = mount(ApplicationsView, {
       global: { plugins: [ElementPlus] },
     })
+    await flushPromises()
     const text = wrapper.text()
     expect(text).toContain('ReconcileX 跨系统智能对账平台')
     expect(text).toContain('SupplyChainX')
     expect(text).toContain('IndustrialX')
     expect(text).toContain('FinanceX')
     expect(text).toContain('AssetX')
-
-    const disabledBtns = wrapper.findAll('button[disabled]')
-    expect(disabledBtns.length).toBe(4)
+    expect(text).toContain('ModelGate Proxy')
+    expect(text).not.toContain('PLANNED')
   })
 
   it('defaults Multi-Agent Monitor to honest offline state when M5 is unreachable and toggles interactive schema preview', async () => {
