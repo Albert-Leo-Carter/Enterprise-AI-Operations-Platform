@@ -1,3 +1,5 @@
+export type GatewayModelType = 'CHAT' | 'EMBEDDING' | 'RERANK'
+
 export type GatewayProviderType =
   | 'openai'
   | 'openai_compatible'
@@ -92,7 +94,7 @@ export interface GatewayModel {
   provider_code: string
   model_name: string
   display_name: string
-  model_type: 'CHAT' | 'EMBEDDING' | 'RERANK'
+  model_type: GatewayModelType
   endpoint: string
   protocol: string
   capabilities: ModelCapabilities
@@ -114,7 +116,7 @@ export interface GatewayModelCreatePayload {
   provider_id: string
   model_name: string
   display_name: string
-  model_type: 'CHAT' | 'EMBEDDING' | 'RERANK'
+  model_type: GatewayModelType
   endpoint?: string
   capabilities: ModelCapabilities
   context_window: number

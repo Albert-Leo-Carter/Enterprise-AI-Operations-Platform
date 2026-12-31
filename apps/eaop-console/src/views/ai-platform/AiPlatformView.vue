@@ -99,6 +99,61 @@
       />
     </div>
 
+    <!-- Three Model Type Readiness & Guidance Strip -->
+    <section class="readiness-strip" data-testid="model-type-readiness-bar">
+      <div class="readiness-head">
+        <div class="readiness-title-group">
+          <span class="readiness-title">三类模型接入状态与防混选指引</span>
+          <span class="readiness-subtitle">
+            在 Console 填一次 Key 即填即用；大语言模型（Chat）、向量模型（Embedding）与重排模型（Rerank）协议不同，请按需配齐、切勿混用。
+          </span>
+        </div>
+        <el-button
+          v-if="gatewayOnline"
+          size="small"
+          type="primary"
+          plain
+          @click="activeTab = 'models'"
+        >
+          前往模型注册中心
+        </el-button>
+      </div>
+
+      <div class="readiness-cards">
+        <div
+          v-for="item in modelTypeReadiness"
+          :key="item.meta.type"
+          class="readiness-card"
+          :class="{
+            'is-missing': gatewayOnline && item.activeCount === 0,
+            'is-ready': gatewayOnline && item.activeCount > 0,
+          }"
+          :data-testid="`readiness-card-${item.meta.code}`"
+        >
+          <div class="readiness-card-top">
+            <ModelTypeBadge :model-type="item.meta.type" />
+            <span v-if="gatewayOnline" class="readiness-count tabular-num">
+              已启用 <strong>{{ item.activeCount }}</strong> 个
+              <span v-if="item.totalCount > item.activeCount" class="muted-inline">
+                / 共 {{ item.totalCount }}
+              </span>
+            </span>
+            <span v-else class="readiness-count muted-inline">等待连接网关</span>
+          </div>
+          <p class="readiness-usage">{{ item.meta.usageDescription }}</p>
+          <div v-if="gatewayOnline && item.activeCount === 0" class="readiness-impact">
+            影响提示：{{ item.meta.missingImpact }}
+          </div>
+          <div v-else-if="gatewayOnline" class="readiness-ok">
+            已就绪 · 常见示例：{{ item.meta.examples.slice(0, 3).join(' / ') }}
+          </div>
+          <div v-else class="readiness-examples">
+            常见示例：{{ item.meta.examples.slice(0, 3).join(' / ') }}
+          </div>
+        </div>
+      </div>
+    </section>
+
     <GlassCard variant="ai">
       <el-tabs v-model="activeTab">
         <el-tab-pane label="1. 供应商管理" name="providers">
@@ -174,6 +229,7 @@ import GlassCard from '@/components/GlassCard.vue'
 import ContractBadge from '@/components/ContractBadge.vue'
 import KpiMetricCard from '@/components/KpiMetricCard.vue'
 import StatusPulse from '@/components/StatusPulse.vue'
+import ModelTypeBadge from './components/ModelTypeBadge.vue'
 import ProvidersPanel from './components/ProvidersPanel.vue'
 import ModelsRegistryPanel from './components/ModelsRegistryPanel.vue'
 import RoutingPoliciesPanel from './components/RoutingPoliciesPanel.vue'
@@ -198,6 +254,7 @@ import {
 import { extractErrorMessage } from '@/api/client'
 import { useAuthStore } from '@/stores/auth'
 import { useConsoleStore } from '@/stores/console'
+import { MODEL_TYPE_LIST, normalizeModelType } from '@/constants/modelTypeGuidance'
 import type {
   GatewayApiKey,
   GatewayCallLogsPage,
@@ -246,6 +303,18 @@ const canInvoke = computed(() => {
 })
 
 const activeModelsCount = computed(() => models.value.filter((m) => m.status === 'ACTIVE').length)
+
+const modelTypeReadiness = computed(() =>
+  MODEL_TYPE_LIST.map((meta) => {
+    const matched = models.value.filter((m) => normalizeModelType(m.model_type) === meta.type)
+    const activeCount = matched.filter((m) => m.status === 'ACTIVE').length
+    return {
+      meta,
+      totalCount: matched.length,
+      activeCount,
+    }
+  })
+)
 
 const multiCurrencyCostSummary = computed(() => {
   const entries = Object.entries(analytics.value?.summary.costs_by_currency ?? {})
@@ -405,5 +474,98 @@ onMounted(() => {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
   gap: 14px;
+}
+.readiness-strip {
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.56);
+  border: 1px solid var(--eaop-border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.readiness-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.readiness-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.readiness-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--eaop-text-primary);
+}
+.readiness-subtitle {
+  font-size: 12px;
+  color: var(--eaop-text-muted);
+}
+.readiness-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.readiness-card {
+  padding: 12px;
+  border-radius: 10px;
+  background: rgba(2, 6, 23, 0.48);
+  border: 1px solid var(--eaop-border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.readiness-card.is-missing {
+  border-color: rgba(251, 191, 36, 0.48);
+  background: rgba(251, 191, 36, 0.06);
+}
+.readiness-card.is-ready {
+  border-color: rgba(52, 211, 153, 0.32);
+}
+.readiness-card-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.readiness-count {
+  font-size: 12px;
+  color: var(--eaop-text-primary);
+}
+.muted-inline {
+  color: var(--eaop-text-muted);
+}
+.readiness-usage {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--eaop-text-secondary);
+}
+.readiness-impact {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: #fbbf24;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(251, 191, 36, 0.1);
+  border: 1px solid rgba(251, 191, 36, 0.28);
+}
+.readiness-ok {
+  font-size: 11.5px;
+  color: #34d399;
+}
+.readiness-examples {
+  font-size: 11.5px;
+  color: var(--eaop-text-muted);
+}
+@media (max-width: 1024px) {
+  .readiness-cards {
+    grid-template-columns: 1fr;
+  }
 }
 </style>
