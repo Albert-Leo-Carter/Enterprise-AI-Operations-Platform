@@ -17,10 +17,14 @@ export interface BusinessApplicationItem {
   description: string
   status: BusinessAppLifecycle
   version_label: string
+  port: number
+  health_probe_key: 'reconcilex' | 'supplychainx' | 'financex' | 'industrialx' | 'assetx' | 'modelgate'
   entry_url: string | null
   required_permissions: string[]
   capabilities: string[]
   owner_layer: string
+  runtime_stack?: string
+  is_data_plane?: boolean
 }
 
 export interface ApiContractDescriptor {
