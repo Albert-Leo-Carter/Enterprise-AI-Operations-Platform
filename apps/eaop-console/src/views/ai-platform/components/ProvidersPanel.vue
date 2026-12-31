@@ -20,9 +20,19 @@
         </template>
       </el-table-column>
       <el-table-column prop="name" label="名称" min-width="150" />
-      <el-table-column prop="provider_type" label="协议适配器" width="150">
+      <el-table-column prop="provider_type" label="协议适配器 / 支持类型" min-width="210">
         <template #default="{ row }">
-          <el-tag size="small" effect="plain">{{ row.provider_type }}</el-tag>
+          <div class="provider-type-cell">
+            <el-tag size="small" effect="plain">{{ row.provider_type }}</el-tag>
+            <div class="supported-badges">
+              <ModelTypeBadge
+                v-for="mtype in getProviderModelTypeGuidance(row.provider_type).supportedTypes"
+                :key="mtype"
+                :model-type="mtype"
+                compact
+              />
+            </div>
+          </div>
         </template>
       </el-table-column>
       <el-table-column prop="base_url" label="端点地址" min-width="200" show-overflow-tooltip />
@@ -86,6 +96,18 @@
           <el-select v-model="form.provider_type" style="width: 100%" @change="onProviderTypeChange">
             <el-option v-for="opt in providerTypeOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
           </el-select>
+          <div class="provider-guidance-box" data-testid="provider-model-types-hint">
+            <div class="provider-guidance-badges">
+              <span class="guidance-label">支持模型类型：</span>
+              <ModelTypeBadge
+                v-for="mtype in selectedProviderGuidance.supportedTypes"
+                :key="mtype"
+                :model-type="mtype"
+                compact
+              />
+            </div>
+            <div class="provider-guidance-summary">{{ selectedProviderGuidance.summary }}</div>
+          </div>
         </el-form-item>
         <el-form-item label="Base URL" required>
           <el-input v-model="form.base_url" placeholder="https://api.openai.com/v1 或 mock://eaop-local" />
@@ -108,11 +130,13 @@
 </template>
 
 <script setup lang="ts">
-import { reactive, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { createProviderApi, healthCheckProviderApi, updateProviderStatusApi } from '@/api/aiGateway'
 import { extractErrorMessage } from '@/api/client'
+import { getProviderModelTypeGuidance } from '@/constants/modelTypeGuidance'
 import type { GatewayProvider, GatewayProviderType } from '@/types/aiGateway'
+import ModelTypeBadge from './ModelTypeBadge.vue'
 
 defineProps<{
   providers: GatewayProvider[]
@@ -146,6 +170,8 @@ const form = reactive({
   base_url: 'mock://eaop-local',
   api_key: '',
 })
+
+const selectedProviderGuidance = computed(() => getProviderModelTypeGuidance(form.provider_type))
 
 function openCreateDialog(): void {
   form.code = ''
@@ -248,5 +274,42 @@ async function handleToggleStatus(row: GatewayProvider): Promise<void> {
 .muted-text {
   color: var(--eaop-text-muted);
   font-size: 12px;
+}
+.provider-type-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: flex-start;
+}
+.supported-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.provider-guidance-box {
+  margin-top: 8px;
+  width: 100%;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid var(--eaop-border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.provider-guidance-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.guidance-label {
+  font-size: 12px;
+  color: var(--eaop-text-secondary);
+}
+.provider-guidance-summary {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--eaop-text-muted);
 }
 </style>

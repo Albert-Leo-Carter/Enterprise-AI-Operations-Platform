@@ -13,8 +13,21 @@
       </div>
     </div>
 
-    <el-table :data="models" border stripe empty-text="尚未注册模型；请先注册供应商后再添加模型">
-      <el-table-column prop="model_name" label="模型名称" min-width="160">
+    <div class="type-filter-bar" data-testid="model-type-filter">
+      <el-radio-group v-model="typeFilter" size="small">
+        <el-radio-button value="ALL">全部 ({{ models.length }})</el-radio-button>
+        <el-radio-button
+          v-for="meta in MODEL_TYPE_LIST"
+          :key="meta.type"
+          :value="meta.type"
+        >
+          {{ meta.badgeLabel }} ({{ modelCountByType[meta.type] }})
+        </el-radio-button>
+      </el-radio-group>
+    </div>
+
+    <el-table :data="filteredModels" border stripe empty-text="当前筛选条件下暂无已注册模型；请先注册供应商后再添加模型">
+      <el-table-column prop="model_name" label="模型名称" min-width="165">
         <template #default="{ row }">
           <div>
             <code class="eaop-code-pill">{{ row.model_name }}</code>
@@ -22,9 +35,12 @@
           </div>
         </template>
       </el-table-column>
-      <el-table-column prop="model_type" label="类型" width="105">
+      <el-table-column prop="model_type" label="模型类型与适用范围" min-width="225">
         <template #default="{ row }">
-          <el-tag size="small" effect="plain">{{ row.model_type }}</el-tag>
+          <div class="type-scope-cell">
+            <ModelTypeBadge :model-type="row.model_type" />
+            <div class="sub-label scope-text">{{ getModelTypeMeta(row.model_type).businessScope }}</div>
+          </div>
         </template>
       </el-table-column>
       <el-table-column label="能力矩阵" min-width="210">
@@ -82,25 +98,57 @@
     </el-table>
 
     <!-- Register Model Dialog -->
-    <el-dialog v-model="dialogVisible" title="注册新模型" width="640px" destroy-on-close>
-      <el-form :model="form" label-width="130px">
+    <el-dialog v-model="dialogVisible" title="注册新模型" width="680px" destroy-on-close>
+      <el-form :model="form" label-width="120px">
         <el-form-item label="所属供应商" required>
           <el-select v-model="form.provider_id" style="width: 100%">
             <el-option v-for="p in providers" :key="p.id" :label="`${p.name} (${p.code})`" :value="p.id" />
           </el-select>
         </el-form-item>
+        <el-form-item label="模型类型" required>
+          <el-radio-group v-model="form.model_type" data-testid="register-model-type-group">
+            <el-radio-button
+              v-for="meta in MODEL_TYPE_LIST"
+              :key="meta.type"
+              :value="meta.type"
+            >
+              {{ meta.badgeLabel }}
+            </el-radio-button>
+          </el-radio-group>
+          <div class="type-guidance-box" :class="selectedTypeMeta.cssClass" data-testid="model-type-guidance-box">
+            <div class="type-guidance-header">
+              <ModelTypeBadge :model-type="form.model_type" />
+              <span class="type-guidance-scope">{{ selectedTypeMeta.businessScope }}</span>
+            </div>
+            <p class="type-guidance-desc">{{ selectedTypeMeta.usageDescription }}</p>
+            <p class="type-guidance-warn">{{ selectedTypeMeta.protocolWarning }}</p>
+            <div class="type-guidance-examples">
+              <span class="examples-label">常见模型示例（点击快速填入）：</span>
+              <button
+                v-for="ex in selectedTypeMeta.examples"
+                :key="ex"
+                type="button"
+                class="example-chip"
+                @click="applyExampleModel(ex)"
+              >
+                {{ ex }}
+              </button>
+            </div>
+          </div>
+          <el-alert
+            v-if="providerTypeCompatibilityWarning"
+            :title="providerTypeCompatibilityWarning"
+            type="warning"
+            show-icon
+            :closable="false"
+            class="compat-alert"
+          />
+        </el-form-item>
         <el-form-item label="模型标识" required>
-          <el-input v-model="form.model_name" placeholder="例如：mock-gpt-4o / qwen-max / deepseek-chat" />
+          <el-input v-model="form.model_name" :placeholder="selectedTypeMeta.modelNamePlaceholder" />
         </el-form-item>
         <el-form-item label="展示名称" required>
-          <el-input v-model="form.display_name" placeholder="例如：GPT-4o 集团标准版" />
-        </el-form-item>
-        <el-form-item label="模型类型" required>
-          <el-radio-group v-model="form.model_type">
-            <el-radio-button value="CHAT">CHAT</el-radio-button>
-            <el-radio-button value="EMBEDDING">EMBEDDING</el-radio-button>
-            <el-radio-button value="RERANK">RERANK</el-radio-button>
-          </el-radio-group>
+          <el-input v-model="form.display_name" :placeholder="selectedTypeMeta.displayNamePlaceholder" />
         </el-form-item>
         <el-form-item label="能力声明">
           <div class="cap-checks">
@@ -199,7 +247,7 @@
 </template>
 
 <script setup lang="ts">
-import { reactive, ref } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
   createPricingVersionApi,
@@ -208,8 +256,15 @@ import {
   updateModelStatusApi,
 } from '@/api/aiGateway'
 import { extractErrorMessage } from '@/api/client'
-import type { GatewayModel, GatewayProvider, ModelPricingVersion } from '@/types/aiGateway'
+import {
+  MODEL_TYPE_LIST,
+  getModelTypeMeta,
+  getProviderModelTypeGuidance,
+  normalizeModelType,
+} from '@/constants/modelTypeGuidance'
+import type { GatewayModel, GatewayModelType, GatewayProvider, ModelPricingVersion } from '@/types/aiGateway'
 import { formatDateTime } from '@/utils/format'
+import ModelTypeBadge from './ModelTypeBadge.vue'
 
 const props = defineProps<{
   models: GatewayModel[]
@@ -227,12 +282,26 @@ const pricingDrawerVisible = ref(false)
 const priceSubmitting = ref(false)
 const selectedModel = ref<GatewayModel | null>(null)
 const pricingVersions = ref<ModelPricingVersion[]>([])
+const typeFilter = ref<'ALL' | GatewayModelType>('ALL')
+
+const modelCountByType = computed<Record<GatewayModelType, number>>(() => {
+  const counts: Record<GatewayModelType, number> = { CHAT: 0, EMBEDDING: 0, RERANK: 0 }
+  for (const m of props.models) {
+    counts[normalizeModelType(m.model_type)] += 1
+  }
+  return counts
+})
+
+const filteredModels = computed(() => {
+  if (typeFilter.value === 'ALL') return props.models
+  return props.models.filter((m) => normalizeModelType(m.model_type) === typeFilter.value)
+})
 
 const form = reactive({
   provider_id: '',
   model_name: '',
   display_name: '',
-  model_type: 'CHAT' as 'CHAT' | 'EMBEDDING' | 'RERANK',
+  model_type: 'CHAT' as GatewayModelType,
   currency: 'USD',
   context_window: 128000,
   max_output_tokens: 4096,
@@ -252,6 +321,34 @@ const form = reactive({
     structured_output: true,
   },
 })
+
+const selectedTypeMeta = computed(() => getModelTypeMeta(form.model_type))
+
+const selectedProvider = computed(() => props.providers.find((p) => p.id === form.provider_id) ?? null)
+
+const providerTypeCompatibilityWarning = computed(() => {
+  if (!selectedProvider.value) return ''
+  const guidance = getProviderModelTypeGuidance(selectedProvider.value.provider_type)
+  if (guidance.supportedTypes.includes(form.model_type)) return ''
+  return `注意：当前供应商（${selectedProvider.value.name} · ${selectedProvider.value.provider_type}）通常不提供 ${selectedTypeMeta.value.badgeLabel}，请确认该端点确实支持此协议，避免混选。`
+})
+
+watch(
+  () => form.model_type,
+  (nextType) => {
+    const meta = getModelTypeMeta(nextType)
+    Object.assign(form.capabilities, meta.defaultCapabilities)
+    form.context_window = meta.defaultContextWindow
+    form.max_output_tokens = meta.defaultMaxOutputTokens
+  }
+)
+
+function applyExampleModel(exampleName: string): void {
+  form.model_name = exampleName
+  if (!form.display_name.trim()) {
+    form.display_name = `${exampleName} (${selectedTypeMeta.value.chineseName})`
+  }
+}
 
 const priceForm = reactive({
   currency: 'USD',
@@ -423,5 +520,95 @@ async function handleCreatePricingVersion(): Promise<void> {
   margin: 0 0 12px;
   font-size: 13px;
   color: var(--eaop-primary);
+}
+.type-filter-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.type-scope-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+.scope-text {
+  line-height: 1.4;
+}
+.type-guidance-box {
+  margin-top: 10px;
+  width: 100%;
+  padding: 11px 13px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.6);
+  border: 1px solid var(--eaop-border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.type-guidance-box.eaop-model-type--chat {
+  border-color: rgba(56, 189, 248, 0.42);
+  background: rgba(56, 189, 248, 0.08);
+}
+.type-guidance-box.eaop-model-type--embedding {
+  border-color: rgba(52, 211, 153, 0.42);
+  background: rgba(52, 211, 153, 0.08);
+}
+.type-guidance-box.eaop-model-type--rerank {
+  border-color: rgba(251, 191, 36, 0.45);
+  background: rgba(251, 191, 36, 0.08);
+}
+.type-guidance-header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.type-guidance-scope {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--eaop-text-primary);
+}
+.type-guidance-desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--eaop-text-secondary);
+}
+.type-guidance-warn {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #fbbf24;
+}
+.type-guidance-examples {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+.examples-label {
+  font-size: 11.5px;
+  color: var(--eaop-text-muted);
+}
+.example-chip {
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--eaop-border-subtle);
+  background: rgba(2, 6, 23, 0.55);
+  color: var(--eaop-text-primary);
+  font-family: var(--eaop-font-mono);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.example-chip:hover {
+  border-color: var(--eaop-primary);
+  color: var(--eaop-primary);
+}
+.compat-alert {
+  margin-top: 8px;
+  width: 100%;
 }
 </style>

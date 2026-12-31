@@ -3,11 +3,35 @@
     <div class="toolbar">
       <div class="toolbar-info">
         <span class="toolbar-title">在线推理与 SSE 流式调测台</span>
-        <span class="toolbar-desc">通过统一网关实机验证同步 JSON 与 5 事件 SSE 流式输出（自动计费并写入 Append-Only 审计日志）</span>
+        <span class="toolbar-desc">按模型类型隔离调试，仅展示并高亮当前调试类型的活跃模型，避免 Chat / Embedding / Rerank 混用</span>
       </div>
+      <el-radio-group v-model="activeDebugType" size="small" data-testid="playground-type-switcher">
+        <el-radio-button
+          v-for="meta in MODEL_TYPE_LIST"
+          :key="meta.type"
+          :value="meta.type"
+        >
+          {{ meta.badgeLabel }}
+        </el-radio-button>
+      </el-radio-group>
     </div>
 
-    <div class="playground-grid">
+    <div
+      class="active-type-banner"
+      :class="activeTypeMeta.cssClass"
+      data-testid="playground-active-type-banner"
+    >
+      <div class="banner-top">
+        <span class="banner-label">当前调试类型：</span>
+        <ModelTypeBadge :model-type="activeDebugType" />
+        <span class="banner-count tabular-num">
+          已过滤可用活跃模型：<strong>{{ filteredActiveModels.length }}</strong> 个
+        </span>
+      </div>
+      <div class="banner-desc">{{ activeTypeMeta.usageDescription }}</div>
+    </div>
+
+    <div v-if="activeDebugType === 'CHAT'" class="playground-grid">
       <div class="control-box">
         <el-form :model="form" label-position="top" size="small">
           <el-form-item label="路由策略">
@@ -20,14 +44,19 @@
             </el-select>
           </el-form-item>
 
-          <el-form-item v-if="form.routing_strategy === 'EXPLICIT'" label="选择 CHAT 模型">
-            <el-select v-model="form.model" placeholder="请选择已注册 CHAT 模型" style="width: 100%">
+          <el-form-item v-if="form.routing_strategy === 'EXPLICIT'" label="选择大语言模型 (Chat)">
+            <el-select v-model="form.model" placeholder="请选择已注册大语言模型 (Chat)" style="width: 100%">
               <el-option
                 v-for="m in chatModels"
                 :key="m.id"
                 :label="`${m.model_name} (${m.pricing_config?.currency || 'USD'})`"
                 :value="m.model_name"
-              />
+              >
+                <div class="model-option-row">
+                  <span>{{ m.model_name }} ({{ m.pricing_config?.currency || 'USD' }})</span>
+                  <ModelTypeBadge :model-type="m.model_type" compact />
+                </div>
+              </el-option>
             </el-select>
           </el-form-item>
 
@@ -92,6 +121,52 @@
         </div>
       </div>
     </div>
+
+    <div v-else class="specialized-playground" data-testid="playground-specialized-panel">
+      <div class="control-box">
+        <div class="specialized-head">
+          <h4>可用 {{ activeTypeMeta.badgeLabel }} 列表（已自动屏蔽其他类型）</h4>
+        </div>
+        <div v-if="filteredActiveModels.length > 0" class="filtered-model-cards">
+          <div
+            v-for="m in filteredActiveModels"
+            :key="m.id"
+            class="filtered-model-card is-highlighted"
+            :data-model-name="m.model_name"
+          >
+            <div class="filtered-card-top">
+              <code class="eaop-code-pill">{{ m.model_name }}</code>
+              <ModelTypeBadge :model-type="m.model_type" compact />
+            </div>
+            <div class="filtered-card-sub">
+              {{ m.display_name }} · {{ m.provider_code || m.protocol }} · Ctx {{ m.context_window.toLocaleString() }}
+            </div>
+          </div>
+        </div>
+        <el-alert
+          v-else
+          :title="`当前尚未启用任何 ${activeTypeMeta.badgeLabel}`"
+          :description="`${activeTypeMeta.missingImpact}。请前往「2. 模型注册中心」按 ${activeTypeMeta.examples.join(' / ')} 等对应模型类型注册。`"
+          type="warning"
+          show-icon
+          :closable="false"
+        />
+      </div>
+      <div class="output-box">
+        <div class="output-head">
+          <h4>协议说明与业务调用入口</h4>
+          <ModelTypeBadge :model-type="activeDebugType" compact />
+        </div>
+        <p class="specialized-note">{{ activeTypeMeta.protocolWarning }}</p>
+        <p class="specialized-note">
+          {{
+            activeDebugType === 'EMBEDDING'
+              ? '向量模型由 M6 知识库切片索引与五层记忆检索自动调度，不走 Chat 对话补全接口；建议在「知识与记忆」页面执行文档切片入库与语义检索验证。'
+              : '重排模型由 M6 Hybrid RAG 在 RRF 融合后自动触发二次精排打分，不走 Chat 对话补全接口；未配置时系统将自动跳过重排并保留 RRF 结果。'
+          }}
+        </p>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -100,7 +175,9 @@ import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { invokeChatCompletionApi, streamChatCompletionSse } from '@/api/aiGateway'
 import { extractErrorMessage } from '@/api/client'
-import type { GatewayModel, GatewayRoutingPolicy, GatewayRoutingStrategy } from '@/types/aiGateway'
+import { MODEL_TYPE_LIST, getModelTypeMeta, normalizeModelType } from '@/constants/modelTypeGuidance'
+import type { GatewayModel, GatewayModelType, GatewayRoutingPolicy, GatewayRoutingStrategy } from '@/types/aiGateway'
+import ModelTypeBadge from './ModelTypeBadge.vue'
 
 const props = defineProps<{
   models: GatewayModel[]
@@ -112,7 +189,16 @@ const emit = defineEmits<{
   invoked: []
 }>()
 
-const chatModels = computed(() => props.models.filter((m) => m.model_type === 'CHAT' && m.status === 'ACTIVE'))
+const activeDebugType = ref<GatewayModelType>('CHAT')
+const activeTypeMeta = computed(() => getModelTypeMeta(activeDebugType.value))
+
+const chatModels = computed(() =>
+  props.models.filter((m) => normalizeModelType(m.model_type) === 'CHAT' && m.status === 'ACTIVE')
+)
+
+const filteredActiveModels = computed(() =>
+  props.models.filter((m) => normalizeModelType(m.model_type) === activeDebugType.value && m.status === 'ACTIVE')
+)
 
 const form = reactive({
   routing_strategy: 'EXPLICIT' as GatewayRoutingStrategy,
@@ -308,8 +394,104 @@ async function handleRun(): Promise<void> {
   color: var(--eaop-text-muted);
 }
 @media (max-width: 960px) {
-  .playground-grid {
+  .playground-grid,
+  .specialized-playground {
     grid-template-columns: 1fr;
   }
+}
+.toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.active-type-banner {
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--eaop-border-subtle);
+  background: rgba(15, 23, 42, 0.56);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.active-type-banner.eaop-model-type--chat {
+  border-color: rgba(56, 189, 248, 0.42);
+  background: rgba(56, 189, 248, 0.08);
+}
+.active-type-banner.eaop-model-type--embedding {
+  border-color: rgba(52, 211, 153, 0.42);
+  background: rgba(52, 211, 153, 0.08);
+}
+.active-type-banner.eaop-model-type--rerank {
+  border-color: rgba(251, 191, 36, 0.45);
+  background: rgba(251, 191, 36, 0.08);
+}
+.banner-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.banner-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--eaop-text-primary);
+}
+.banner-count {
+  font-size: 12px;
+  color: var(--eaop-text-secondary);
+}
+.banner-desc {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--eaop-text-muted);
+}
+.model-option-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+.specialized-playground {
+  display: grid;
+  grid-template-columns: 1fr 1.15fr;
+  gap: 16px;
+}
+.specialized-head h4 {
+  margin: 0;
+  font-size: 13px;
+  color: var(--eaop-text-primary);
+}
+.filtered-model-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.filtered-model-card {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.filtered-card-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.filtered-card-sub {
+  font-size: 12px;
+  color: var(--eaop-text-muted);
+}
+.specialized-note {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--eaop-text-secondary);
 }
 </style>
