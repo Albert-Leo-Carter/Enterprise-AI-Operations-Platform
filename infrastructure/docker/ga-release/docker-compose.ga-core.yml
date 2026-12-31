@@ -1,0 +1,705 @@
+# =============================================================================
+# EAOP v4.2.0-ga M8 核心底座统一编排（docker-compose.ga-core.yml）
+# -----------------------------------------------------------------------------
+# 覆盖范围（15 个核心常驻服务）：
+#   - 基础设施：eaop-iam-postgres (PG16), eaop-iam-redis (Redis 7 AOF)
+#   - 控制面与门户：eaop-iam-api (:8090), eaop-iam-admin (:8091), eaop-console (:8092)
+#   - 共享中台：eaop-data-platform-api (:8093), eaop-workflow-approval-api (:8094)
+#   - AI 平台 M3–M7：eaop-ai-api (:8095), eaop-agent-api (:8096), eaop-orch-api (:8097),
+#                    eaop-rag-memory-api (:8098), eaop-observability-api (:8099)
+#   - Go 1.23 数据面三驾马车：eaop-taskflow-api (:8110), eaop-datasync-api (:8111),
+#                             eaop-modelgate-proxy (:8112)
+#
+# 安全基线：非 root 运行、no-new-privileges、回环端口收敛、可信代理 ${TRUSTED_PROXY_IPS}、
+#          Fail-Closed 就绪探针与日志轮转（10m x 3）。
+# =============================================================================
+
+name: eaop-ga-core
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-security: &default-security
+  security_opt:
+    - no-new-privileges:true
+
+services:
+  # ---------------------------------------------------------------------------
+  # 1. 基础设施底座：PG16 + Redis 7
+  # ---------------------------------------------------------------------------
+  eaop-iam-postgres:
+    image: postgres:16-bookworm
+    container_name: eaop-iam-postgres
+    <<: *default-security
+    user: "999:999"
+    environment:
+      POSTGRES_USER: ${PG_CORE_SUPERUSER:-postgres}
+      POSTGRES_PASSWORD: ${PG_CORE_SUPERUSER_PASSWORD:?PG_CORE_SUPERUSER_PASSWORD must be set}
+      POSTGRES_DB: eaop_iam
+      TZ: ${TZ:-Asia/Shanghai}
+    command:
+      - "postgres"
+      - "-c"
+      - "max_connections=${PG_CORE_MAX_CONNECTIONS:-300}"
+      - "-c"
+      - "shared_buffers=256MB"
+      - "-c"
+      - "log_min_duration_statement=1000"
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - eaop_core_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${PG_CORE_SUPERUSER:-postgres} -d eaop_iam"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+    networks:
+      - eaop_core_net
+    logging: *default-logging
+    restart: unless-stopped
+
+  eaop-iam-redis:
+    image: redis:7-alpine
+    container_name: eaop-iam-redis
+    <<: *default-security
+    user: "999:999"
+    environment:
+      REDISCLI_AUTH: ${REDIS_CORE_PASSWORD:?REDIS_CORE_PASSWORD must be set}
+    command:
+      - "sh"
+      - "-c"
+      - "exec redis-server --appendonly yes --maxmemory 512mb --maxmemory-policy noeviction --requirepass \"$$REDISCLI_AUTH\""
+    ports:
+      - "127.0.0.1:6380:6379"
+    volumes:
+      - eaop_core_redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - eaop_core_net
+    logging: *default-logging
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # 2. 集团身份认证控制面（IAM :8090）与 IAM Admin 治理台（:8091）
+  # ---------------------------------------------------------------------------
+  eaop-iam-api:
+    build:
+      context: ../../../platform/iam
+      dockerfile: Dockerfile
+    image: eaop/iam-api:4.2.0-ga
+    container_name: eaop-iam-api
+    <<: *default-security
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      APP_NAME: EAOP-IAM
+      DEBUG: ${DEBUG:-false}
+      IAM_ISSUER: ${IAM_ISSUER:-https://iam.eaop.internal}
+      ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-15}
+      REFRESH_TOKEN_EXPIRE_DAYS: ${REFRESH_TOKEN_EXPIRE_DAYS:-7}
+      CORS_ALLOW_ORIGINS: ${CORS_ALLOW_ORIGINS:?CORS_ALLOW_ORIGINS must be set}
+      TRUSTED_PROXY_IPS: ${TRUSTED_PROXY_IPS:-172.16.0.0/12,10.0.0.0/8,127.0.0.1}
+      KEY_ENCRYPTION_KEY: ${IAM_KEY_ENCRYPTION_KEY:?IAM_KEY_ENCRYPTION_KEY must be set}
+      INTERNAL_SERVICE_KEYS: "reconcilex:${IAM_INTERNAL_SERVICE_KEY_RECONCILEX:?required},eaop_ai:${IAM_INTERNAL_SERVICE_KEY_AI:?required},eaop_workflow:${IAM_INTERNAL_SERVICE_KEY_WORKFLOW:?required},eaop_data:${IAM_INTERNAL_SERVICE_KEY_DATA:?required},eaop_supplychainx:${IAM_INTERNAL_SERVICE_KEY_SCX:?required},eaop_financex:${IAM_INTERNAL_SERVICE_KEY_FINX:?required},eaop_industrialx:${IAM_INTERNAL_SERVICE_KEY_INDX:?required},eaop_assetx:${IAM_INTERNAL_SERVICE_KEY_ASSETX:?required}"
+      DATABASE_URL: "postgresql+asyncpg://eaop_iam_app:${IAM_APP_PASSWORD:?required}@eaop-iam-postgres:5432/eaop_iam"
+      SYNC_DATABASE_URL: "postgresql+psycopg://eaop_iam_app:${IAM_APP_PASSWORD:?required}@eaop-iam-postgres:5432/eaop_iam"
+      REDIS_URL: "redis://:${REDIS_CORE_PASSWORD:?required}@eaop-iam-redis:6379/0"
+      IAM_FAIL_CLOSED_ON_REDIS_ERROR: ${IAM_FAIL_CLOSED_ON_REDIS_ERROR:-true}
+      HEALTH_REQUIRE_REDIS: ${HEALTH_REQUIRE_REDIS:-true}
+      METRICS_ENABLED: "true"
+      METRICS_AUTH_TOKEN: ${IAM_METRICS_AUTH_TOKEN:-}
+    command:
+      - "sh"
+      - "-c"
+      - "exec uvicorn app.main:app --host 0.0.0.0 --port 8090 --workers 2 --proxy-headers --forwarded-allow-ips \"${TRUSTED_PROXY_IPS:-172.16.0.0/12,10.0.0.0/8,127.0.0.1}\""
+    ports:
+      - "127.0.0.1:8090:8090"
+    depends_on:
+      eaop-iam-postgres:
+        condition: service_healthy
+      eaop-iam-redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; r=urllib.request.urlopen('http://127.0.0.1:8090/health/ready', timeout=3); assert r.status==200\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks:
+      - eaop_core_net
+    logging: *default-logging
+    restart: unless-stopped
+
+  eaop-iam-admin:
+    build:
+      context: ../../../apps/iam-admin
+      dockerfile: Dockerfile
+    image: eaop/iam-admin:4.2.0-ga
+    container_name: eaop-iam-admin
+    <<: *default-security
+    ports:
+      - "${IAM_ADMIN_BIND_HOST:-127.0.0.1}:${IAM_ADMIN_PORT:-8091}:80"
+    depends_on:
+      eaop-iam-api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/healthz || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - eaop_core_net
+      - eaop_edge_net
+    logging: *default-logging
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # 3. 集团共享中台：Data Platform (:8093) + Workflow/Approval (:8094)
+  # ---------------------------------------------------------------------------
+  eaop-data-platform-api:
+    build:
+      context: ../../..
+      dockerfile: data/Dockerfile
+    image: eaop/data-platform-api:4.2.0-ga
+    container_name: eaop-data-platform-api
+    <<: *default-security
+    environment:
+      APP_NAME: eaop-data-platform-api
+      APP_ENV: ${APP_ENV:-production}
+      DEBUG: ${DEBUG:-false}
+      PORT: "8093"
+      CORS_ALLOW_ORIGINS: ${CORS_ALLOW_ORIGINS:?required}
+      TRUSTED_PROXY_IPS: ${TRUSTED_PROXY_IPS:-172.16.0.0/12,10.0.0.0/8,127.0.0.1}
+      DATABASE_URL: "postgresql+asyncpg://eaop_data_app:${DATA_APP_PASSWORD:?required}@eaop-iam-postgres:5432/eaop_data"
+      SYNC_DATABASE_URL: "postgresql+psycopg://eaop_data_app:${DATA_APP_PASSWORD:?required}@eaop-iam-postgres:5432/eaop_data"
+      REDIS_URL: "redis://:${REDIS_CORE_PASSWORD:?required}@eaop-iam-redis:6379/5"
+      REDIS_KEY_PREFIX: "eaop:data:"
+      COORDINATOR_FAIL_CLOSED_ON_REDIS_ERROR: ${COORDINATOR_FAIL_CLOSED_ON_REDIS_ERROR:-true}
+      IAM_BASE_URL: "http://eaop-iam-api:8090"
+      IAM_ISSUER: ${IAM_ISSUER:-https://iam.eaop.internal}
+      IAM_APP_CODE: eaop_data
+      IAM_INTERNAL_SERVICE_KEY: ${IAM_INTERNAL_SERVICE_KEY_DATA:?required}
+      IAM_REDIS_URL: "redis://:${REDIS_CORE_PASSWORD:?required}@eaop-iam-redis:6379/0"
+      IAM_FAIL_CLOSED_ON_REDIS_ERROR: ${IAM_FAIL_CLOSED_ON_REDIS_ERROR:-true}
+      CREDENTIALS_ENCRYPTION_KEYS: ${DATA_CREDENTIALS_ENCRYPTION_KEYS:?required}
+      CONNECTOR_ALLOWED_HOSTS: ${ALLOWED_CONNECTOR_HOSTS:-}
+      CONNECTOR_SSRF_RESOLVE_DNS: ${CONNECTOR_SSRF_RESOLVE_DNS:-true}
+      HEALTH_REQUIRE_REDIS: ${HEALTH_REQUIRE_REDIS:-true}
+    command:
+      - "sh"
+      - "-c"
+      - "exec uvicorn app.main:app --host 0.0.0.0 --port 8093 --proxy-headers --forwarded-allow-ips \"${TRUSTED_PROXY_IPS:-172.16.0.0/12,10.0.0.0/8,127.0.0.1}\""
+    ports:
+      - "127.0.0.1:8093:8093"
+    depends_on:
+      eaop-iam-postgres:
+        condition: service_healthy
+      eaop-iam-redis:
+        condition: service_healthy
+      eaop-iam-api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; r=urllib.request.urlopen('http://127.0.0.1:8093/health/ready', timeout=3); assert r.status==200\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - eaop_core_net
+    logging: *default-logging
+    restart: unless-stopped
+
+  eaop-workflow-approval-api:
+    build:
+      context: ../../..
+      dockerfile: platform/workflow/Dockerfile
+    image: eaop/workflow-approval-api:4.2.0-ga
+    container_name: eaop-workflow-approval-api
+    <<: *default-security
+    environment:
+      APP_NAME: eaop-workflow-approval-api
+      APP_ENV: ${APP_ENV:-production}
+      DEBUG: ${DEBUG:-false}
+      PORT: "8094"
+      CORS_ALLOW_ORIGINS: ${CORS_ALLOW_ORIGINS:?required}
+      TRUSTED_PROXY_IPS: ${TRUSTED_PROXY_IPS:-172.16.0.0/12,10.0.0.0/8,127.0.0.1}
+      DATABASE_URL: "postgresql+asyncpg://eaop_wf_app:${WF_APP_PASSWORD:?required}@eaop-iam-postgres:5432/eaop_workflow"
+      SYNC_DATABASE_URL: "postgresql+psycopg://eaop_wf_app:${WF_APP_PASSWORD:?required}@eaop-iam-postgres:5432/eaop_workflow"
+      REDIS_URL: "redis://:${REDIS_CORE_PASSWORD:?required}@eaop-iam-redis:6379/4"
+      REDIS_KEY_PREFIX: "eaop:wf:"
+      COORDINATOR_FAIL_CLOSED_ON_REDIS_ERROR: ${COORDINATOR_FAIL_CLOSED_ON_REDIS_ERROR:-true}
+      IAM_BASE_URL: "http://eaop-iam-api:8090"
+      IAM_ISSUER: ${IAM_ISSUER:-https://iam.eaop.internal}
+      IAM_APP_CODE: eaop_workflow
+      IAM_INTERNAL_SERVICE_KEY: ${IAM_INTERNAL_SERVICE_KEY_WORKFLOW:?required}
+      IAM_REDIS_URL: "redis://:${REDIS_CORE_PASSWORD:?required}@eaop-iam-redis:6379/0"
+      IAM_FAIL_CLOSED_ON_REDIS_ERROR: ${IAM_FAIL_CLOSED_ON_REDIS_ERROR:-true}
+      WEBHOOK_SIGNING_SECRET: ${WORKFLOW_WEBHOOK_SIGNING_SECRET:?required}
+      WEBHOOK_ALLOWED_HOSTS: ${WEBHOOK_ALLOWED_HOSTS:-}
+      WEBHOOK_SSRF_RESOLVE_DNS: ${WEBHOOK_SSRF_RESOLVE_DNS:-true}
+      HEALTH_REQUIRE_REDIS: ${HEALTH_REQUIRE_REDIS:-true}
+    command:
+      - "sh"
+      - "-c"
+      - "exec uvicorn app.main:app --host 0.0.0.0 --port 8094 --proxy-headers --forwarded-allow-ips \"${TRUSTED_PROXY_IPS:-172.16.0.0/12,10.0.0.0/8,127.0.0.1}\""
+    ports:
+      - "127.0.0.1:8094:8094"
+    depends_on:
+      eaop-iam-postgres:
+        condition: service_healthy
+      eaop-iam-redis:
+        condition: service_healthy
+      eaop-iam-api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; r=urllib.request.urlopen('http://127.0.0.1:8094/health/ready', timeout=3); assert r.status==200\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      eaop_core_net:
+        aliases:
+          - eaop-workflow-api
+    logging: *default-logging
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # 4. 统一 AI 平台（Phase 3 M3–M7：:8095 – :8099）
+  # ---------------------------------------------------------------------------
+  eaop-ai-api:
+    build:
+      context: ../../..
+      dockerfile: ai/model-gateway/Dockerfile
+    image: eaop/model-gateway:4.2.0-ga
+    container_name: eaop-ai-api
+    <<: *default-security
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      APP_NAME: EAOP-Model-Gateway
+      DEBUG: ${DEBUG:-false}
+      HOST: "0.0.0.0"
+      PORT: "8095"
+      CORS_ALLOW_ORIGINS: ${CORS_ALLOW_ORIGINS:?required}
+      TRUSTED_PROXY_IPS: ${TRUSTED_PROXY_IPS:-172.16.0.0/12,10.0.0.0/8,127.0.0.1}
+      DATABASE_URL: "postgresql+asyncpg://eaop_ai_app:${AI_APP_PASSWORD:?required}@eaop-iam-postgres:5432/eaop_ai"
+      SYNC_DATABASE_URL: "postgresql+psycopg://eaop_ai_app:${AI_APP_PASSWORD:?required}@eaop-iam-postgres:5432/eaop_ai"
+      REDIS_URL: "redis://:${REDIS_CORE_PASSWORD:?required}@eaop-iam-redis:6379/1"
+      REDIS_KEY_PREFIX: "eaop:ai:gateway:"
+      COORDINATOR_FAIL_CLOSED_ON_REDIS_ERROR: ${COORDINATOR_FAIL_CLOSED_ON_REDIS_ERROR:-true}
+      HEALTH_REQUIRE_REDIS: ${HEALTH_REQUIRE_REDIS:-true}
+      GATEWAY_ENCRYPTION_KEYS: ${GATEWAY_ENCRYPTION_KEYS:?required}
+      GATEWAY_ENCRYPTION_KEY_ID: ${GATEWAY_ENCRYPTION_KEY_ID:-mk-v1}
+      IAM_BASE_URL: "http://eaop-iam-api:8090"
+      IAM_ISSUER: ${IAM_ISSUER:-https://iam.eaop.internal}
+      IAM_APP_CODE: eaop_ai
+      IAM_INTERNAL_SERVICE_KEY: ${IAM_INTERNAL_SERVICE_KEY_AI:?required}
+      IAM_REDIS_URL: "redis://:${REDIS_CORE_PASSWORD:?required}@eaop-iam-redis:6379/0"
+      IAM_FAIL_CLOSED_ON_REDIS_ERROR: ${IAM_FAIL_CLOSED_ON_REDIS_ERROR:-true}
+      ALLOW_MOCK_PROVIDER: ${ALLOW_MOCK_PROVIDER:-false}
+      METRICS_ENABLED: "true"
+    command:
+      - "sh"
+      - "-c"
+      - "exec uvicorn app.main:app --host 0.0.0.0 --port 8095 --proxy-headers --forwarded-allow-ips \"${TRUSTED_PROXY_IPS:-172.16.0.0/12,10.0.0.0/8,127.0.0.1}\""
+    ports:
+      - "127.0.0.1:8095:8095"
+    depends_on:
+      eaop-iam-postgres:
+        condition: service_healthy
+      eaop-iam-redis:
+        condition: service_healthy
+      eaop-iam-api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import json, urllib.request; r=urllib.request.urlopen('http://127.0.0.1:8095/health/ready', timeout=3); d=json.loads(r.read().decode()); assert r.status==200 and d.get('status')=='ready'\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      eaop_core_net:
+        aliases:
+          - eaop-ai-gateway
+    logging: *default-logging
+    restart: unless-stopped
+
+  eaop-agent-api:
+    build:
+      context: ../../..
+      dockerfile: ai/agent-engine/Dockerfile
+    image: eaop/agent-engine:4.2.0-ga
+    container_name: eaop-agent-api
+    <<: *default-security
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      APP_NAME: EAOP-Agent-Engine
+      DEBUG: ${DEBUG:-false}
+      HOST: "0.0.0.0"
+      PORT: "8096"
+      CORS_ALLOW_ORIGINS: ${CORS_ALLOW_ORIGINS:?required}
+      TRUSTED_PROXY_IPS: ${TRUSTED_PROXY_IPS:-172.16.0.0/12,10.0.0.0/8,127.0.0.1}
+      DATABASE_URL: "postgresql+asyncpg://eaop_ai_app:${AI_APP_PASSWORD:?required}@eaop-iam-postgres:5432/eaop_ai"
+      SYNC_DATABASE_URL: "postgresql+psycopg://eaop_ai_app:${AI_APP_PASSWORD:?required}@eaop-iam-postgres:5432/eaop_ai"
+      REDIS_URL: "redis://:${REDIS_CORE_PASSWORD:?required}@eaop-iam-redis:6379/1"
+      REDIS_KEY_PREFIX: "eaop:ai:agent:"
+      COORDINATOR_FAIL_CLOSED_ON_REDIS_ERROR: ${COORDINATOR_FAIL_CLOSED_ON_REDIS_ERROR:-true}
+      HEALTH_REQUIRE_REDIS: ${HEALTH_REQUIRE_REDIS:-true}
+      MODEL_GATEWAY_URL: "http://eaop-ai-api:8095"
+      ALLOW_MOCK_GATEWAY_FALLBACK: ${ALLOW_MOCK_GATEWAY_FALLBACK:-false}
+      IAM_BASE_URL: "http://eaop-iam-api:8090"
+      IAM_ISSUER: ${IAM_ISSUER:-https://iam.eaop.internal}
+      IAM_APP_CODE: eaop_ai
+      IAM_INTERNAL_SERVICE_KEY: ${IAM_INTERNAL_SERVICE_KEY_AI:?required}
+      IAM_REDIS_URL: "redis://:${REDIS_CORE_PASSWORD:?required}@eaop-iam-redis:6379/0"
+      IAM_FAIL_CLOSED_ON_REDIS_ERROR: ${IAM_FAIL_CLOSED_ON_REDIS_ERROR:-true}
+      METRICS_ENABLED: "true"
+    command:
+      - "sh"
+      - "-c"
+      - "exec uvicorn app.main:app --host 0.0.0.0 --port 8096 --proxy-headers --forwarded-allow-ips \"${TRUSTED_PROXY_IPS:-172.16.0.0/12,10.0.0.0/8,127.0.0.1}\""
+    ports:
+      - "127.0.0.1:8096:8096"
+    depends_on:
+      eaop-ai-api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import json, urllib.request; r=urllib.request.urlopen('http://127.0.0.1:8096/health/ready', timeout=3); d=json.loads(r.read().decode()); assert r.status==200 and d.get('status')=='ready'\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - eaop_core_net
+    logging: *default-logging
+    restart: unless-stopped
+
+  eaop-orch-api:
+    build:
+      context: ../../..
+      dockerfile: ai/orchestration/Dockerfile
+    image: eaop/orchestration:4.2.0-ga
+    container_name: eaop-orch-api
+    <<: *default-security
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      APP_NAME: EAOP-Multi-Agent-Orchestration
+      DEBUG: ${DEBUG:-false}
+      HOST: "0.0.0.0"
+      PORT: "8097"
+      CORS_ALLOW_ORIGINS: ${CORS_ALLOW_ORIGINS:?required}
+      TRUSTED_PROXY_IPS: ${TRUSTED_PROXY_IPS:-172.16.0.0/12,10.0.0.0/8,127.0.0.1}
+      DATABASE_URL: "postgresql+asyncpg://eaop_ai_app:${AI_APP_PASSWORD:?required}@eaop-iam-postgres:5432/eaop_ai"
+      SYNC_DATABASE_URL: "postgresql+psycopg://eaop_ai_app:${AI_APP_PASSWORD:?required}@eaop-iam-postgres:5432/eaop_ai"
+      REDIS_URL: "redis://:${REDIS_CORE_PASSWORD:?required}@eaop-iam-redis:6379/1"
+      REDIS_KEY_PREFIX: "eaop:ai:orch:"
+      COORDINATOR_FAIL_CLOSED_ON_REDIS_ERROR: ${COORDINATOR_FAIL_CLOSED_ON_REDIS_ERROR:-true}
+      MODEL_GATEWAY_URL: "http://eaop-ai-api:8095"
+      AGENT_ENGINE_URL: "http://eaop-agent-api:8096"
+      IAM_BASE_URL: "http://eaop-iam-api:8090"
+      IAM_ISSUER: ${IAM_ISSUER:-https://iam.eaop.internal}
+      IAM_APP_CODE: eaop_ai
+      IAM_INTERNAL_SERVICE_KEY: ${IAM_INTERNAL_SERVICE_KEY_AI:?required}
+      IAM_REDIS_URL: "redis://:${REDIS_CORE_PASSWORD:?required}@eaop-iam-redis:6379/0"
+      IAM_FAIL_CLOSED_ON_REDIS_ERROR: ${IAM_FAIL_CLOSED_ON_REDIS_ERROR:-true}
+      ALLOW_MOCK_UPSTREAM_FALLBACK: ${ALLOW_MOCK_UPSTREAM_FALLBACK:-false}
+      ALLOWED_UPSTREAM_HOSTS: "127.0.0.1,localhost,eaop-ai-api,eaop-agent-api,eaop-iam-api"
+      METRICS_ENABLED: "true"
+    command:
+      - "sh"
+      - "-c"
+      - "exec uvicorn app.main:app --host 0.0.0.0 --port 8097 --proxy-headers --forwarded-allow-ips \"${TRUSTED_PROXY_IPS:-172.16.0.0/12,10.0.0.0/8,127.0.0.1}\""
+    ports:
+      - "127.0.0.1:8097:8097"
+    depends_on:
+      eaop-agent-api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; r=urllib.request.urlopen('http://127.0.0.1:8097/health/ready', timeout=3); assert r.status==200\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - eaop_core_net
+    logging: *default-logging
+    restart: unless-stopped
+
+  eaop-rag-memory-api:
+    build:
+      context: ../../..
+      dockerfile: ai/rag-engine/Dockerfile
+    image: eaop/rag-memory:4.2.0-ga
+    container_name: eaop-rag-memory-api
+    <<: *default-security
+    environment:
+      APP_NAME: eaop-rag-memory-api
+      APP_ENV: ${APP_ENV:-production}
+      PORT: "8098"
+      CORS_ALLOW_ORIGINS: ${CORS_ALLOW_ORIGINS:?required}
+      TRUSTED_PROXY_IPS: ${TRUSTED_PROXY_IPS:-172.16.0.0/12,10.0.0.0/8,127.0.0.1}
+      DATABASE_URL: "postgresql+asyncpg://eaop_ai_app:${AI_APP_PASSWORD:?required}@eaop-iam-postgres:5432/eaop_ai"
+      SYNC_DATABASE_URL: "postgresql+psycopg://eaop_ai_app:${AI_APP_PASSWORD:?required}@eaop-iam-postgres:5432/eaop_ai"
+      REDIS_URL: "redis://:${REDIS_CORE_PASSWORD:?required}@eaop-iam-redis:6379/1"
+      REDIS_FAIL_CLOSED: ${REDIS_FAIL_CLOSED:-true}
+      IAM_BASE_URL: "http://eaop-iam-api:8090"
+      IAM_ISSUER: ${IAM_ISSUER:-https://iam.eaop.internal}
+      IAM_APP_CODE: eaop_ai
+      IAM_INTERNAL_SERVICE_KEY: ${IAM_INTERNAL_SERVICE_KEY_AI:?required}
+      IAM_REDIS_URL: "redis://:${REDIS_CORE_PASSWORD:?required}@eaop-iam-redis:6379/0"
+      IAM_FAIL_CLOSED_ON_REDIS_ERROR: ${IAM_FAIL_CLOSED_ON_REDIS_ERROR:-true}
+      MODEL_GATEWAY_URL: "http://eaop-ai-api:8095"
+      SSRF_ALLOWED_HOSTS: ${ALLOWED_CONNECTOR_HOSTS:-}
+      SSRF_RESOLVE_DNS: "true"
+    command:
+      - "sh"
+      - "-c"
+      - "exec uvicorn app.main:app --host 0.0.0.0 --port 8098 --proxy-headers --forwarded-allow-ips \"${TRUSTED_PROXY_IPS:-172.16.0.0/12,10.0.0.0/8,127.0.0.1}\""
+    ports:
+      - "127.0.0.1:8098:8098"
+    depends_on:
+      eaop-ai-api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; r=urllib.request.urlopen('http://127.0.0.1:8098/health/ready', timeout=3); assert r.status==200\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - eaop_core_net
+    logging: *default-logging
+    restart: unless-stopped
+
+  eaop-observability-api:
+    build:
+      context: ../../..
+      dockerfile: ai/observability/Dockerfile
+    image: eaop/observability:4.2.0-ga
+    container_name: eaop-observability-api
+    <<: *default-security
+    environment:
+      APP_NAME: eaop-observability-api
+      APP_ENV: ${APP_ENV:-production}
+      DEBUG: ${DEBUG:-false}
+      HOST: "0.0.0.0"
+      PORT: "8099"
+      CORS_ORIGINS: ${CORS_ALLOW_ORIGINS:?required}
+      TRUSTED_PROXY_IPS: ${TRUSTED_PROXY_IPS:-172.16.0.0/12,10.0.0.0/8,127.0.0.1}
+      DATABASE_URL: "postgresql+asyncpg://eaop_ai_app:${AI_APP_PASSWORD:?required}@eaop-iam-postgres:5432/eaop_ai"
+      SYNC_DATABASE_URL: "postgresql+psycopg://eaop_ai_app:${AI_APP_PASSWORD:?required}@eaop-iam-postgres:5432/eaop_ai"
+      REDIS_URL: "redis://:${REDIS_CORE_PASSWORD:?required}@eaop-iam-redis:6379/1"
+      REDIS_KEY_PREFIX: "eaop:ai:obs:"
+      REDIS_FAIL_CLOSED: ${REDIS_FAIL_CLOSED:-true}
+      IAM_BASE_URL: "http://eaop-iam-api:8090"
+      IAM_ISSUER: ${IAM_ISSUER:-https://iam.eaop.internal}
+      IAM_APP_CODE: eaop_ai
+      IAM_INTERNAL_SERVICE_KEY: ${IAM_INTERNAL_SERVICE_KEY_AI:?required}
+      IAM_REDIS_URL: "redis://:${REDIS_CORE_PASSWORD:?required}@eaop-iam-redis:6379/0"
+      IAM_FAIL_CLOSED_ON_REDIS_ERROR: ${IAM_FAIL_CLOSED_ON_REDIS_ERROR:-true}
+      METRICS_ENABLED: "true"
+    command:
+      - "sh"
+      - "-c"
+      - "exec uvicorn app.main:app --host 0.0.0.0 --port 8099 --proxy-headers --forwarded-allow-ips \"${TRUSTED_PROXY_IPS:-172.16.0.0/12,10.0.0.0/8,127.0.0.1}\""
+    ports:
+      - "127.0.0.1:8099:8099"
+    depends_on:
+      eaop-ai-api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; r=urllib.request.urlopen('http://127.0.0.1:8099/health/ready', timeout=3); assert r.status==200\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - eaop_core_net
+    logging: *default-logging
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # 5. Go 1.23 高并发数据面三驾马车（:8110 / :8111 / :8112 · UID 10001）
+  # ---------------------------------------------------------------------------
+  eaop-taskflow-api:
+    build:
+      context: ../../..
+      dockerfile: platform/taskflow/Dockerfile
+    image: eaop/taskflow-go:4.2.0-ga
+    container_name: eaop-taskflow-api
+    <<: *default-security
+    user: "10001:10001"
+    environment:
+      TASKFLOW_PORT: "8110"
+      TASKFLOW_LOG_LEVEL: info
+      TASKFLOW_DATABASE_URL: "postgres://eaop_tf_app:${TF_APP_PASSWORD:?required}@eaop-iam-postgres:5432/eaop_taskflow?sslmode=disable"
+      TASKFLOW_DB_MAX_CONNS: ${TASKFLOW_DB_MAX_CONNS:-20}
+      TASKFLOW_DB_MIN_CONNS: ${TASKFLOW_DB_MIN_CONNS:-2}
+      TASKFLOW_REDIS_URL: "redis://:${REDIS_CORE_PASSWORD:?required}@eaop-iam-redis:6379/5"
+      TASKFLOW_REDIS_KEY_PREFIX: "eaop:taskflow:"
+      TASKFLOW_REDIS_FAIL_CLOSED: "true"
+      TASKFLOW_IAM_JWKS_URL: "http://eaop-iam-api:8090/.well-known/jwks.json"
+      TASKFLOW_IAM_ISSUER: ${IAM_ISSUER:-https://iam.eaop.internal}
+      TASKFLOW_IAM_AUDIENCE: taskflow
+      TASKFLOW_WORKER_COUNT: ${TASKFLOW_WORKER_COUNT:-8}
+      TASKFLOW_QUEUE_SIZE: ${TASKFLOW_QUEUE_SIZE:-256}
+      TASKFLOW_LEASE_TTL_SECONDS: ${TASKFLOW_LEASE_TTL_SECONDS:-30}
+      TASKFLOW_MAX_TENANT_CONCURRENCY: ${TASKFLOW_MAX_TENANT_CONCURRENCY:-20}
+      TASKFLOW_MAX_JOB_CONCURRENCY: ${TASKFLOW_MAX_JOB_CONCURRENCY:-5}
+      TRUSTED_PROXY_IPS: ${TRUSTED_PROXY_IPS:-172.16.0.0/12,10.0.0.0/8,127.0.0.1}
+    ports:
+      - "127.0.0.1:8110:8110"
+    depends_on:
+      eaop-iam-postgres:
+        condition: service_healthy
+      eaop-iam-redis:
+        condition: service_healthy
+      eaop-iam-api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8110/health/ready || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - eaop_core_net
+    logging: *default-logging
+    restart: unless-stopped
+
+  eaop-datasync-api:
+    build:
+      context: ../../../data/datasync
+      dockerfile: Dockerfile
+    image: eaop/datasync-go:4.2.0-ga
+    container_name: eaop-datasync-api
+    <<: *default-security
+    user: "10001:10001"
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      DATASYNC_PORT: "8111"
+      DATABASE_URL: "postgres://eaop_ds_app:${DS_APP_PASSWORD:?required}@eaop-iam-postgres:5432/eaop_datasync?sslmode=disable"
+      DATASYNC_DB_MAX_CONNS: ${DATASYNC_DB_MAX_CONNS:-20}
+      DATASYNC_DB_MIN_CONNS: ${DATASYNC_DB_MIN_CONNS:-2}
+      REDIS_URL: "redis://:${REDIS_CORE_PASSWORD:?required}@eaop-iam-redis:6379/6"
+      DATASYNC_REDIS_PREFIX: "eaop:datasync:"
+      DATASYNC_REDIS_LOCK_TTL_SECONDS: ${DATASYNC_REDIS_LOCK_TTL_SECONDS:-60}
+      DATASYNC_REDIS_FAIL_CLOSED: "true"
+      IAM_JWKS_URL: "http://eaop-iam-api:8090/.well-known/jwks.json"
+      IAM_ISSUER: ${IAM_ISSUER:-https://iam.eaop.internal}
+      IAM_AUDIENCE: eaop-datasync
+      DATASYNC_CREDENTIAL_KEY: ${DATASYNC_CREDENTIAL_KEY:?required}
+      DATASYNC_CREDENTIAL_LEGACY_KEYS: ${DATASYNC_CREDENTIAL_LEGACY_KEYS:-}
+      DATASYNC_DEFAULT_MAX_PAYLOAD_BYTES: ${DATASYNC_DEFAULT_MAX_PAYLOAD_BYTES:-10485760}
+      DATASYNC_DEFAULT_TIMEOUT_SECONDS: ${DATASYNC_DEFAULT_TIMEOUT_SECONDS:-60}
+      TRUSTED_PROXY_IPS: ${TRUSTED_PROXY_IPS:-172.16.0.0/12,10.0.0.0/8,127.0.0.1}
+    ports:
+      - "127.0.0.1:8111:8111"
+    depends_on:
+      eaop-iam-postgres:
+        condition: service_healthy
+      eaop-iam-redis:
+        condition: service_healthy
+      eaop-iam-api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8111/health/ready || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - eaop_core_net
+    logging: *default-logging
+    restart: unless-stopped
+
+  eaop-modelgate-proxy:
+    build:
+      context: ../../..
+      dockerfile: ai/modelgate-proxy/Dockerfile
+    image: eaop/modelgate-proxy-go:4.2.0-ga
+    container_name: eaop-modelgate-proxy
+    <<: *default-security
+    user: "10001:10001"
+    environment:
+      MODELGATE_PORT: "8112"
+      MODELGATE_UPSTREAM_URL: "http://eaop-ai-api:8095"
+      MODELGATE_ALLOWED_UPSTREAM_HOSTS: "eaop-ai-api,eaop-ai-gateway"
+      MODELGATE_UPSTREAM_HEALTH_PATH: "/health/ready"
+      MODELGATE_REQUIRE_UPSTREAM_READY: "true"
+      MODELGATE_IAM_JWKS_URL: "http://eaop-iam-api:8090/.well-known/jwks.json"
+      MODELGATE_IAM_ISSUER: ${IAM_ISSUER:-https://iam.eaop.internal}
+      MODELGATE_IAM_AUDIENCE: eaop-platform
+      MODELGATE_REDIS_URL: "redis://:${REDIS_CORE_PASSWORD:?required}@eaop-iam-redis:6379/6"
+      MODELGATE_REDIS_KEY_PREFIX: "eaop:modelgate:"
+      MODELGATE_REDIS_FAIL_CLOSED: "true"
+      MODELGATE_TENANT_RPM_LIMIT: ${MODELGATE_TENANT_RPM_LIMIT:-600}
+      MODELGATE_USER_RPM_LIMIT: ${MODELGATE_USER_RPM_LIMIT:-120}
+      MODELGATE_TENANT_CONCURRENCY_LIMIT: ${MODELGATE_TENANT_CONCURRENCY_LIMIT:-64}
+      MODELGATE_USER_CONCURRENCY_LIMIT: ${MODELGATE_USER_CONCURRENCY_LIMIT:-16}
+      MODELGATE_CONCURRENCY_SLOT_TTL_SECONDS: ${MODELGATE_CONCURRENCY_SLOT_TTL_SECONDS:-600}
+      MODELGATE_CB_FAILURE_THRESHOLD: ${MODELGATE_CB_FAILURE_THRESHOLD:-5}
+      MODELGATE_CB_RESET_TIMEOUT_SECONDS: ${MODELGATE_CB_RESET_TIMEOUT_SECONDS:-30}
+      MODELGATE_CB_HALF_OPEN_PROBES: ${MODELGATE_CB_HALF_OPEN_PROBES:-2}
+      TRUSTED_PROXY_IPS: ${TRUSTED_PROXY_IPS:-172.16.0.0/12,10.0.0.0/8,127.0.0.1}
+    ports:
+      - "127.0.0.1:8112:8112"
+    depends_on:
+      eaop-iam-redis:
+        condition: service_healthy
+      eaop-iam-api:
+        condition: service_healthy
+      eaop-ai-api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8112/health/ready || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - eaop_core_net
+    logging: *default-logging
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # 6. 第一层集团统一智能运营门户：EAOP Console (:8092)
+  # ---------------------------------------------------------------------------
+  eaop-console:
+    build:
+      context: ../../../apps/eaop-console
+      dockerfile: Dockerfile
+    image: eaop/console:4.2.0-ga
+    container_name: eaop-console
+    <<: *default-security
+    ports:
+      - "${EAOP_CONSOLE_BIND_HOST:-127.0.0.1}:${EAOP_CONSOLE_PORT:-8092}:80"
+    depends_on:
+      eaop-iam-api:
+        condition: service_healthy
+      eaop-ai-api:
+        condition: service_healthy
+      eaop-workflow-approval-api:
+        condition: service_healthy
+      eaop-data-platform-api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/healthz || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - eaop_core_net
+      - eaop_edge_net
+    logging: *default-logging
+    restart: unless-stopped
+
+volumes:
+  eaop_core_pg_data:
+  eaop_core_redis_data:
+
+networks:
+  eaop_core_net:
+    name: eaop_core_net
+    driver: bridge
+  eaop_edge_net:
+    name: eaop_edge_net
+    driver: bridge
