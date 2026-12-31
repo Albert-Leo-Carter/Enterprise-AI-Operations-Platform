@@ -76,7 +76,7 @@ def test_w5_con01_console_nginx_regex_and_security_headers() -> None:
     )
     assert m is not None, "Expected unified CON-01 403 regex location block in apps/eaop-console/nginx.conf"
     actual_regex = m.group(1)
-    for prefix in ("iam", "ai", "agent", "orch", "rag", "obs", "wf", "data"):
+    for prefix in ("iam", "ai", "agent", "orch", "rag", "obs", "wf", "data", "taskflow", "datasync"):
         assert prefix in actual_regex, f"CON-01 regex missing '{prefix}-api' prefix: {actual_regex}"
     pat = re.compile(actual_regex)
     for blocked in (
@@ -104,6 +104,18 @@ def test_w5_con01_console_nginx_regex_and_security_headers() -> None:
         "/data-api/internal",
         "/data-api/metrics",
         "/data-api/api/v1/internal",
+        "/taskflow-api/metrics",
+        "/taskflow-api/metrics/",
+        "/taskflow-api/internal",
+        "/taskflow-api/internal/",
+        "/taskflow-api/api/v1/internal",
+        "/taskflow-api/api/v1/internal/probe",
+        "/datasync-api/metrics",
+        "/datasync-api/metrics/",
+        "/datasync-api/internal",
+        "/datasync-api/internal/",
+        "/datasync-api/api/v1/internal",
+        "/datasync-api/api/v1/internal/probe",
     ):
         assert pat.search(blocked), f"CON-01 regex must block {blocked}"
     for allowed in (
@@ -123,6 +135,14 @@ def test_w5_con01_console_nginx_regex_and_security_headers() -> None:
         "/data-api/api/v1/data/governance/audit-events",
         "/data-api/api/v1/data/quality/runs",
         "/data-api/api/v1/data/lineage/nodes",
+        "/taskflow-api/health/ready",
+        "/taskflow-api/api/v1/taskflow/jobs",
+        "/taskflow-api/api/v1/taskflow/runs",
+        "/taskflow-api/api/v1/taskflow/dlq",
+        "/datasync-api/health/ready",
+        "/datasync-api/api/v1/datasync/connectors",
+        "/datasync-api/api/v1/datasync/pipelines",
+        "/datasync-api/api/v1/datasync/sync-runs",
     ):
         assert not pat.search(allowed), f"CON-01 regex must NOT block {allowed}"
 
