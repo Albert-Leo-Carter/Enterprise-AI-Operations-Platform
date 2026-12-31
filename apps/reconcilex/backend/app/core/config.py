@@ -55,11 +55,16 @@ class Settings(BaseSettings):
     DEFAULT_LOW_RISK_THRESHOLD: Decimal = Decimal("10000.0000")
     DEFAULT_HIGH_RISK_THRESHOLD: Decimal = Decimal("50000.0000")
 
-    # AI Gateway (develop first, plug in real LLM later)
+    # AI Gateway (supports mock, openai_compatible, and EAOP group M3 eaop_gateway)
     LLM_PROVIDER: str = "mock"
     LLM_BASE_URL: str = ""
     LLM_API_KEY: str = ""
     LLM_MODEL: str = "mock-reconcilex-v1"
+    MODEL_GATEWAY_URL: str = ""
+    MODEL_GATEWAY_ALLOWED_HOSTS: str = "127.0.0.1,eaop-modelgate-proxy,eaop-ai-api,eaop-model-gateway,eaop-ai-gateway"
+    MODEL_GATEWAY_DEFAULT_MODEL: str = "gpt-4o-mini"
+    MODEL_GATEWAY_TIMEOUT_SECONDS: float = 30.0
+    OUTBOUND_SSRF_RESOLVE_DNS: bool = True
 
     # V1.2 Automated Connectors: MultiFernet credential encryption & SSRF boundary
     CREDENTIALS_ENCRYPTION_KEY: str = ""
@@ -103,6 +108,10 @@ class Settings(BaseSettings):
     @property
     def allowed_connector_hosts(self) -> tuple[str, ...]:
         return tuple(h.strip().lower() for h in self.ALLOWED_CONNECTOR_HOSTS.split(",") if h.strip())
+
+    @property
+    def model_gateway_allowed_hosts(self) -> tuple[str, ...]:
+        return tuple(h.strip().lower() for h in (self.MODEL_GATEWAY_ALLOWED_HOSTS or "").split(",") if h.strip())
 
     @property
     def storage_path(self) -> Path:

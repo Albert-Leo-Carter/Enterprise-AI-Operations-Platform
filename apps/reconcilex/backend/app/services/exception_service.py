@@ -237,7 +237,12 @@ async def get_exception_detail(
 
 
 def run_ai_analysis_sync(
-    session: Session, *, tenant_id: UUID, exception_id: UUID, trace_id: str = "ai-worker"
+    session: Session,
+    *,
+    tenant_id: UUID,
+    exception_id: UUID,
+    trace_id: str = "ai-worker",
+    bearer_token: str | None = None,
 ) -> AiAnalysisRun:
     with acquire_distributed_lock(f"ai:{tenant_id}:{exception_id}", ttl_seconds=180) as acquired:
         apply_sync_rls_context(session, tenant_id)
@@ -287,7 +292,13 @@ def run_ai_analysis_sync(
                     if prior_run is not None:
                         return prior_run
 
-        run = run_exception_attribution(session, tenant_id=tenant_id, exception_id=exception_id)
+        run = run_exception_attribution(
+            session,
+            tenant_id=tenant_id,
+            exception_id=exception_id,
+            bearer_token=bearer_token,
+            trace_id=trace_id,
+        )
         session.add(
             AuditLog(
                 tenant_id=tenant_id,
@@ -310,7 +321,12 @@ def run_ai_analysis_sync(
 
 
 async def trigger_ai_analysis(
-    session: AsyncSession, *, tenant_id: UUID, exception_id: UUID, trace_id: str
+    session: AsyncSession,
+    *,
+    tenant_id: UUID,
+    exception_id: UUID,
+    trace_id: str,
+    bearer_token: str | None = None,
 ) -> AiAnalysisRunResponse:
     exc = await session.scalar(
         select(ReconciliationException).where(
@@ -322,11 +338,20 @@ async def trigger_ai_analysis(
         raise NotFoundError("Exception not found")
 
     settings = get_settings()
-    if settings.CELERY_TASK_ALWAYS_EAGER:
+    run_inline_eaop = settings.LLM_PROVIDER.strip().lower() == "eaop_gateway" and bool((bearer_token or "").strip())
+    if settings.CELERY_TASK_ALWAYS_EAGER or run_inline_eaop:
+        # Release async read transaction before blocking in-thread sync attribution & outbound M3 call
+        if session.in_transaction():
+            await session.commit()
+
         def _exec() -> UUID:
             with SyncSessionLocal() as sync_sess:
                 run = run_ai_analysis_sync(
-                    sync_sess, tenant_id=tenant_id, exception_id=exception_id, trace_id=trace_id
+                    sync_sess,
+                    tenant_id=tenant_id,
+                    exception_id=exception_id,
+                    trace_id=trace_id,
+                    bearer_token=bearer_token,
                 )
                 return run.id
 
@@ -338,6 +363,7 @@ async def trigger_ai_analysis(
     else:
         from app.tasks.ai_tasks import analyze_exception_task
 
+        # Never pass Bearer tokens in Celery task arguments
         analyze_exception_task.delay(str(tenant_id), str(exception_id), trace_id)
         # Return latest existing if any or placeholder status
         latest = await session.scalar(

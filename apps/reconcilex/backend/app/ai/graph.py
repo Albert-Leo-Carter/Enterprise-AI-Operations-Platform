@@ -27,8 +27,30 @@ from app.models.reconciliation import ReconciliationJob
 from app.models.tenant import Tenant
 
 
-def build_attribution_graph(session: Session, provider: LlmGatewayProvider | None = None):
-    llm = provider or get_llm_provider()
+def _resolve_llm_provider(
+    provider: LlmGatewayProvider | None,
+    *,
+    bearer_token: str | None = None,
+    trace_id: str | None = None,
+) -> LlmGatewayProvider:
+    if provider is not None:
+        return provider
+    if bearer_token is None and not trace_id:
+        return get_llm_provider()
+    try:
+        return get_llm_provider(bearer_token=bearer_token, trace_id=trace_id)
+    except TypeError:
+        return get_llm_provider()
+
+
+def build_attribution_graph(
+    session: Session,
+    provider: LlmGatewayProvider | None = None,
+    *,
+    bearer_token: str | None = None,
+    trace_id: str | None = None,
+):
+    llm = _resolve_llm_provider(provider, bearer_token=bearer_token, trace_id=trace_id)
 
     def load_exception_context(state: ReconcileExceptionState) -> dict:
         tid = UUID(state["tenant_id"])
@@ -124,6 +146,9 @@ def build_attribution_graph(session: Session, provider: LlmGatewayProvider | Non
         }
 
     def diagnose_and_propose(state: ReconcileExceptionState) -> dict:
+        # W3/M3 safety: release read-only DB transaction before any outbound LLM HTTP call
+        if session.in_transaction():
+            session.commit()
         out = llm.diagnose(
             {
                 "exception_type": state["exception_type"],
@@ -145,6 +170,8 @@ def build_attribution_graph(session: Session, provider: LlmGatewayProvider | Non
             "cited_record_ids": out.cited_record_ids,
             "model_name": out.model_name,
             "token_usage": out.token_usage,
+            "provider_source": getattr(out, "provider_source", "mock"),
+            "fallback_reason": getattr(out, "fallback_reason", None),
             "suggested_actions": [
                 {
                     "action_type": out.proposed_action_type,
@@ -196,10 +223,17 @@ def run_exception_attribution(
     tenant_id: UUID,
     exception_id: UUID,
     provider: LlmGatewayProvider | None = None,
+    bearer_token: str | None = None,
+    trace_id: str | None = None,
 ) -> AiAnalysisRun:
     """Execute the LangGraph workflow and persist an immutable AiAnalysisRun (draft only)."""
     apply_sync_rls_context(session, tenant_id)
-    compiled = build_attribution_graph(session, provider=provider)
+    compiled = build_attribution_graph(
+        session,
+        provider=provider,
+        bearer_token=bearer_token,
+        trace_id=trace_id,
+    )
     thread_id = f"{tenant_id}:{exception_id}"
     final_state = compiled.invoke(
         {"tenant_id": str(tenant_id), "exception_id": str(exception_id)},
@@ -216,6 +250,22 @@ def run_exception_attribution(
         except Exception:
             conf = None
 
+    apply_sync_rls_context(session, tenant_id)
+    guardrail_report: dict = {
+        "passed": passed,
+        "errors": final_state.get("guardrail_errors", []),
+        "checked_rules": [
+            "NO_LLM_ARITHMETIC_OVERRIDE",
+            "EVIDENCE_ID_AUTHENTICITY",
+            "AMOUNT_CONSERVATION_BOUND",
+            "DETERMINISTIC_RISK_POLICY",
+            "CONFIDENCE_CIRCUIT_BREAKER",
+        ],
+        "provider_source": final_state.get("provider_source", "mock"),
+    }
+    if final_state.get("fallback_reason"):
+        guardrail_report["fallback_reason"] = final_state["fallback_reason"]
+
     run = AiAnalysisRun(
         tenant_id=tenant_id,
         exception_id=exception_id,
@@ -226,18 +276,8 @@ def run_exception_attribution(
         evidence_chain=final_state.get("evidence_items", []),
         suggested_actions=final_state.get("suggested_actions", []),
         confidence_score=conf,
-        guardrail_report={
-            "passed": passed,
-            "errors": final_state.get("guardrail_errors", []),
-            "checked_rules": [
-                "NO_LLM_ARITHMETIC_OVERRIDE",
-                "EVIDENCE_ID_AUTHENTICITY",
-                "AMOUNT_CONSERVATION_BOUND",
-                "DETERMINISTIC_RISK_POLICY",
-                "CONFIDENCE_CIRCUIT_BREAKER",
-            ],
-        },
-        model_name=final_state.get("model_name", "mock-reconcilex-v1"),
+        guardrail_report=guardrail_report,
+        model_name=str(final_state.get("model_name", "mock-reconcilex-v1"))[:64],
         token_usage=final_state.get("token_usage", {}),
     )
     session.add(run)
@@ -260,6 +300,8 @@ def run_cluster_attribution(
     tenant_id: UUID,
     cluster_id: UUID,
     provider: LlmGatewayProvider | None = None,
+    bearer_token: str | None = None,
+    trace_id: str | None = None,
 ) -> AiClusterRun:
     """Execute read-only LangGraph attribution on up to 5 sampled cluster members & override risk by batch sum."""
     apply_sync_rls_context(session, tenant_id)
@@ -346,20 +388,38 @@ def run_cluster_attribution(
         else {}
     )
 
-    llm = provider or get_llm_provider()
+    cluster_job_id = cluster.job_id
+    cluster_pk = cluster.id
+    cluster_exception_type = cluster.exception_type
+    cluster_severity = cluster.severity
+    cluster_label = cluster.cluster_label
+    cluster_member_count = cluster.member_count
+    cluster_total_abs_diff = cluster.total_abs_diff_amount
+    sampled_ids_str = [str(e.id) for e in sampled_excs]
+    rep_expected_str = format_money(rep_exc.expected_amount)
+    rep_actual_str = format_money(rep_exc.actual_amount)
+    rep_diff_str = format_money(rep_exc.diff_amount)
+    rep_diff_detail = dict(rep_exc.diff_detail or {})
+    rep_business_key = rep_exc.primary_business_key
+
+    # W3/M3 safety: release read-only DB transaction before any outbound LLM HTTP call
+    if session.in_transaction():
+        session.commit()
+
+    llm = _resolve_llm_provider(provider, bearer_token=bearer_token, trace_id=trace_id)
     out = llm.diagnose(
         {
-            "exception_type": cluster.exception_type,
-            "severity": cluster.severity,
-            "primary_business_key": cluster.cluster_label,
-            "expected_amount": format_money(rep_exc.expected_amount),
-            "actual_amount": format_money(rep_exc.actual_amount),
-            "diff_amount": format_money(rep_exc.diff_amount),
+            "exception_type": cluster_exception_type,
+            "severity": cluster_severity,
+            "primary_business_key": cluster_label,
+            "expected_amount": rep_expected_str,
+            "actual_amount": rep_actual_str,
+            "diff_amount": rep_diff_str,
             "diff_detail": {
-                **(rep_exc.diff_detail or {}),
-                "rep_business_key": rep_exc.primary_business_key,
-                "cluster_member_count": cluster.member_count,
-                "cluster_total_abs_diff_amount": format_money(cluster.total_abs_diff_amount),
+                **rep_diff_detail,
+                "rep_business_key": rep_business_key,
+                "cluster_member_count": cluster_member_count,
+                "cluster_total_abs_diff_amount": format_money(cluster_total_abs_diff),
             },
             "evidence_items": evidence_items,
             "historical_cases": cases,
@@ -368,8 +428,8 @@ def run_cluster_attribution(
     )
 
     passed, errs, sanitized = run_cluster_policy_guardrail_check(
-        sample_diff_amount_str=format_money(rep_exc.diff_amount),
-        total_abs_diff_amount_str=format_money(cluster.total_abs_diff_amount),
+        sample_diff_amount_str=rep_diff_str,
+        total_abs_diff_amount_str=format_money(cluster_total_abs_diff),
         evidence_items=evidence_items,
         cited_record_ids=out.cited_record_ids,
         confidence_score_str=out.confidence_score,
@@ -394,37 +454,49 @@ def run_cluster_attribution(
         except Exception:
             conf = None
 
+    apply_sync_rls_context(session, tenant_id)
+    guardrail_report: dict = {
+        "passed": passed,
+        "errors": errs,
+        "checked_rules": [
+            "NO_LLM_ARITHMETIC_OVERRIDE",
+            "EVIDENCE_ID_AUTHENTICITY",
+            "BATCH_CUMULATIVE_RISK_POLICY",
+            "CONFIDENCE_CIRCUIT_BREAKER",
+        ],
+        "provider_source": getattr(out, "provider_source", "mock"),
+    }
+    if getattr(out, "fallback_reason", None):
+        guardrail_report["fallback_reason"] = out.fallback_reason
+
     thread_id = f"{tenant_id}:cluster:{cluster_id}"
     run = AiClusterRun(
         tenant_id=tenant_id,
-        job_id=cluster.job_id,
-        cluster_id=cluster.id,
+        job_id=cluster_job_id,
+        cluster_id=cluster_pk,
         langgraph_thread_id=thread_id,
         status="COMPLETED" if passed else "GUARDRAIL_BLOCKED",
-        sampled_exception_ids=[str(e.id) for e in sampled_excs],
-        target_exception_count=cluster.member_count,
-        total_abs_diff_amount=cluster.total_abs_diff_amount,
+        sampled_exception_ids=sampled_ids_str,
+        target_exception_count=cluster_member_count,
+        total_abs_diff_amount=cluster_total_abs_diff,
         root_cause_category=out.root_cause_category,
         root_cause_summary=out.root_cause_summary,
         evidence_chain=evidence_items,
         suggested_actions=sanitized,
         confidence_score=conf,
-        guardrail_report={
-            "passed": passed,
-            "errors": errs,
-            "checked_rules": [
-                "NO_LLM_ARITHMETIC_OVERRIDE",
-                "EVIDENCE_ID_AUTHENTICITY",
-                "BATCH_CUMULATIVE_RISK_POLICY",
-                "CONFIDENCE_CIRCUIT_BREAKER",
-            ],
-        },
-        model_name=out.model_name,
+        guardrail_report=guardrail_report,
+        model_name=str(out.model_name)[:64],
         token_usage=out.token_usage,
     )
     session.add(run)
-    if cluster.status == "OPEN":
-        cluster.status = "AI_ANALYZED"
-        cluster.version += 1
+    cluster_live = session.scalar(
+        select(ExceptionCluster).where(
+            ExceptionCluster.tenant_id == tenant_id,
+            ExceptionCluster.id == cluster_pk,
+        )
+    )
+    if cluster_live and cluster_live.status == "OPEN":
+        cluster_live.status = "AI_ANALYZED"
+        cluster_live.version += 1
     session.flush()
     return run

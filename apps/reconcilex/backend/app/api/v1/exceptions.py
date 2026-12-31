@@ -27,6 +27,15 @@ from app.services import batch_ops_service, exception_service
 router = APIRouter(prefix="/exceptions", tags=["Exceptions, AI Attribution & Resolutions"])
 
 
+def _extract_bearer_token(request: Request) -> str | None:
+    """Extract raw Bearer token from Authorization header strictly for in-memory M3 passthrough."""
+    auth = request.headers.get("authorization") or ""
+    if auth.lower().startswith("bearer "):
+        token = auth[7:].strip()
+        return token or None
+    return None
+
+
 @router.get("", response_model=ApiResponse[PaginatedData[ReconciliationExceptionResponse]])
 async def list_exceptions_endpoint(
     request: Request,
@@ -106,6 +115,7 @@ async def trigger_ai_analysis_endpoint(
         tenant_id=ctx.tenant_id,
         exception_id=exception_id,
         trace_id=request.state.trace_id,
+        bearer_token=_extract_bearer_token(request),
     )
     return ApiResponse(data=run, trace_id=request.state.trace_id)
 
@@ -189,6 +199,7 @@ async def trigger_cluster_ai_analysis_endpoint(
         tenant_id=ctx.tenant_id,
         cluster_id=cluster_id,
         trace_id=request.state.trace_id,
+        bearer_token=_extract_bearer_token(request),
     )
     return ApiResponse(data=run, trace_id=request.state.trace_id)
 
