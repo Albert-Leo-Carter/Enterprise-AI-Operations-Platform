@@ -409,7 +409,12 @@ async def list_job_clusters(
 
 
 def run_cluster_ai_sync(
-    session: Session, *, tenant_id: UUID, cluster_id: UUID, trace_id: str = "ai-cluster-worker"
+    session: Session,
+    *,
+    tenant_id: UUID,
+    cluster_id: UUID,
+    trace_id: str = "ai-cluster-worker",
+    bearer_token: str | None = None,
 ) -> AiClusterRun:
     """Run LangGraph cluster attribution under Redis lock + PG FOR UPDATE + redelivery idempotency (RX2-02)."""
     with acquire_distributed_lock(f"ai_cluster:{tenant_id}:{cluster_id}", ttl_seconds=180) as acquired:
@@ -464,7 +469,13 @@ def run_cluster_ai_sync(
                     if prior_run is not None:
                         return prior_run
 
-        run = run_cluster_attribution(session, tenant_id=tenant_id, cluster_id=cluster_id)
+        run = run_cluster_attribution(
+            session,
+            tenant_id=tenant_id,
+            cluster_id=cluster_id,
+            bearer_token=bearer_token,
+            trace_id=trace_id,
+        )
         session.add(
             AuditLog(
                 tenant_id=tenant_id,
@@ -489,7 +500,12 @@ def run_cluster_ai_sync(
 
 
 async def trigger_cluster_ai_analysis(
-    session: AsyncSession, *, tenant_id: UUID, cluster_id: UUID, trace_id: str
+    session: AsyncSession,
+    *,
+    tenant_id: UUID,
+    cluster_id: UUID,
+    trace_id: str,
+    bearer_token: str | None = None,
 ) -> AiClusterRunResponse:
     cluster = await session.scalar(
         select(ExceptionCluster).where(
@@ -503,11 +519,20 @@ async def trigger_cluster_ai_analysis(
         raise ConflictError("Cluster has no open exceptions to analyze")
 
     settings = get_settings()
-    if settings.CELERY_TASK_ALWAYS_EAGER:
+    run_inline_eaop = settings.LLM_PROVIDER.strip().lower() == "eaop_gateway" and bool((bearer_token or "").strip())
+    if settings.CELERY_TASK_ALWAYS_EAGER or run_inline_eaop:
+        # Release async read transaction before blocking in-thread sync attribution & outbound M3 call
+        if session.in_transaction():
+            await session.commit()
+
         def _exec() -> UUID:
             with SyncSessionLocal() as sync_sess:
                 run = run_cluster_ai_sync(
-                    sync_sess, tenant_id=tenant_id, cluster_id=cluster_id, trace_id=trace_id
+                    sync_sess,
+                    tenant_id=tenant_id,
+                    cluster_id=cluster_id,
+                    trace_id=trace_id,
+                    bearer_token=bearer_token,
                 )
                 return run.id
 
@@ -519,6 +544,7 @@ async def trigger_cluster_ai_analysis(
     else:
         from app.tasks.ai_tasks import analyze_cluster_task
 
+        # Never pass Bearer tokens in Celery task arguments
         analyze_cluster_task.delay(str(tenant_id), str(cluster_id), trace_id)
         latest = await session.scalar(
             select(AiClusterRun)

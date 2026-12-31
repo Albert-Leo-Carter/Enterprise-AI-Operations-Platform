@@ -63,6 +63,8 @@ class ReconcileExceptionState(TypedDict, total=False):
     suggested_actions: list[SuggestedAction]
     model_name: str
     token_usage: dict[str, Any]
+    provider_source: str
+    fallback_reason: str | None
 
     # Deterministic safety guardrails & HITL state
     guardrail_passed: bool

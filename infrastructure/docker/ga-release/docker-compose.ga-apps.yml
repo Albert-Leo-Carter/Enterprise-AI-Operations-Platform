@@ -60,6 +60,12 @@ x-reconcilex-env: &reconcilex-env
   EAOP_IAM_INTERNAL_SERVICE_KEY: ${IAM_INTERNAL_SERVICE_KEY_RECONCILEX:?required}
   EAOP_IAM_REDIS_URL: "redis://:${REDIS_CORE_PASSWORD:?required}@eaop-iam-redis:6379/0"
   IAM_FAIL_CLOSED_ON_REDIS_ERROR: ${IAM_FAIL_CLOSED_ON_REDIS_ERROR:-true}
+  # 统一接入集团 M3 Model Gateway（无需在 ReconcileX .env 单独配置厂商 LLM_API_KEY）
+  LLM_PROVIDER: ${RECONCILEX_LLM_PROVIDER:-eaop_gateway}
+  MODEL_GATEWAY_URL: ${RECONCILEX_MODEL_GATEWAY_URL:-http://eaop-modelgate-proxy:8112}
+  MODEL_GATEWAY_ALLOWED_HOSTS: ${RECONCILEX_MODEL_GATEWAY_ALLOWED_HOSTS:-127.0.0.1,eaop-modelgate-proxy,eaop-ai-api,eaop-model-gateway,eaop-ai-gateway}
+  MODEL_GATEWAY_DEFAULT_MODEL: ${MODEL_GATEWAY_DEFAULT_MODEL:-gpt-4o-mini}
+  OUTBOUND_SSRF_RESOLVE_DNS: ${OUTBOUND_SSRF_RESOLVE_DNS:-true}
 
 services:
   # ---------------------------------------------------------------------------
