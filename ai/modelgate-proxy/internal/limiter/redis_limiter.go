@@ -242,7 +242,7 @@ func NewRedisLimiter(redisURL, keyPrefix string, failClosed bool, limits Limits)
 func (rl *RedisLimiter) MakeKey(kind, suffix string) (string, error) {
 	key := fmt.Sprintf("%s%s:%s", rl.keyPrefix, kind, suffix)
 	if !strings.HasPrefix(key, RequiredPrefix) {
-		return nil, fmt.Errorf("invalid redis key %q: must start with %q", key, RequiredPrefix)
+		return "", fmt.Errorf("invalid redis key %q: must start with %q", key, RequiredPrefix)
 	}
 	return key, nil
 }
